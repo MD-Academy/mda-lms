@@ -1493,6 +1493,9 @@ class ImportQBankReq(BaseModel):
     xml_base64: str
 
 
+_SUBSCRIPT_DIGITS = str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉")
+
+
 def _qb_strip_html(s: str) -> str:
     """Moodle wraps text in HTML — reduce it to clean plain text."""
     import re, html as _html
@@ -1501,6 +1504,9 @@ def _qb_strip_html(s: str) -> str:
     # Preserve exponents/powers (e.g. "10<sup>-8</sup>", "km<sup>3</sup>") as "10^-8", "km^3" —
     # dropping the tag outright turns "10-8" into something that reads like subtraction.
     s = re.sub(r"(?i)<sup>\s*(.*?)\s*</sup>", r"^\1", s)
+    # Preserve chemical formula atom counts (e.g. "Ca(ClO)<sub>2</sub>") as real subscript
+    # digits ("Ca(ClO)₂") instead of dropping the tag and leaving a regular-size "2".
+    s = re.sub(r"(?i)<sub>\s*(.*?)\s*</sub>", lambda m: m.group(1).translate(_SUBSCRIPT_DIGITS), s)
     s = re.sub(r"(?i)<br\s*/?>", " ", s)
     s = re.sub(r"(?i)</(p|div|li)>", " ", s)
     s = re.sub(r"<[^>]+>", "", s)
