@@ -1498,6 +1498,9 @@ def _qb_strip_html(s: str) -> str:
     import re, html as _html
     if not s:
         return ""
+    # Preserve exponents/powers (e.g. "10<sup>-8</sup>", "km<sup>3</sup>") as "10^-8", "km^3" —
+    # dropping the tag outright turns "10-8" into something that reads like subtraction.
+    s = re.sub(r"(?i)<sup>\s*(.*?)\s*</sup>", r"^\1", s)
     s = re.sub(r"(?i)<br\s*/?>", " ", s)
     s = re.sub(r"(?i)</(p|div|li)>", " ", s)
     s = re.sub(r"<[^>]+>", "", s)
