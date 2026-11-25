@@ -24,7 +24,10 @@
         #pdf-container { padding: 24px 12px 60px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
         .pdf-page { position: relative; max-width: 100%; }
         .pdf-page canvas.pdf-render { display: block; width: 100%; box-shadow: 0 4px 20px rgba(0,0,0,0.4); background: #fff; }
-        .pdf-page canvas.ink-layer { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; }
+        .pdf-page canvas.ink-layer { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y;
+            -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+        .pdf-page canvas.ink-layer.draw-active { touch-action: none; }
+        #draw-toggle.active { background: #fff; color: #0a1e3d; }
         #flipbook { margin: 20px auto; }
         #flipbook .stf__item { box-shadow: 0 4px 24px rgba(0,0,0,0.45); }
         #status { color: #e5e7eb; text-align: center; padding: 60px 20px; font-size: 15px; }
@@ -82,7 +85,7 @@
     <script src="https://cdn.jsdelivr.net/npm/page-flip@2.0.7/dist/js/page-flip.browser.js"></script>
     <script src="js/config.js?v=1"></script>
     <script src="js/auth.js?v=1"></script>
-    <script src="js/ink.js?v=1"></script>
+    <script src="js/ink.js?v=2"></script>
     <script>
         document.getElementById('back-link').addEventListener('click', e => { e.preventDefault(); if (CURRENT_PAGE) saveProgressNow(CURRENT_PAGE); saveInkNow(); history.back(); });
 
@@ -217,6 +220,7 @@
         const INK_DIRTY_PAGES = new Set();
         let _inkSaveTimer = null;
         let INK_TOOL = 'pen', INK_COLOR = '#e11d48', INK_WIDTH = 0.004;
+        let DRAW_MODE = false;  // while true: scrolling is locked so the page can't shift mid-stroke
 
         function markInkDirty(page) {
             INK_DIRTY_PAGES.add(page);
@@ -261,7 +265,17 @@
         }
         function onDrawTap() {
             if (VIEW_MODE === 'book') { showToast('Switch to 📄 Scroll view to draw with your Pencil.'); return; }
-            document.getElementById('ink-toolbar').classList.toggle('open');
+            setDrawMode(!DRAW_MODE);
+        }
+        function setDrawMode(on) {
+            DRAW_MODE = on;
+            document.getElementById('ink-toolbar').classList.toggle('open', DRAW_MODE);
+            const dt = document.getElementById('draw-toggle');
+            dt.classList.toggle('active', DRAW_MODE);
+            dt.textContent = DRAW_MODE ? '🔒 Writing' : '✏️ Draw';
+            document.querySelectorAll('#pdf-container canvas.ink-layer').forEach(c => c.classList.toggle('draw-active', DRAW_MODE));
+            Object.values(INK_CONTROLLERS).forEach(c => c.setEnabled(DRAW_MODE));
+            if (!DRAW_MODE) saveInkNow();
         }
         function showToast(msg) {
             const t = document.createElement('div');
@@ -359,7 +373,8 @@
                 container.appendChild(wrap);
                 await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
 
-                const ink = createInk(inkCanvas, { tool: INK_TOOL, color: INK_COLOR, widthFrac: INK_WIDTH });
+                if (DRAW_MODE) inkCanvas.classList.add('draw-active');
+                const ink = createInk(inkCanvas, { tool: INK_TOOL, color: INK_COLOR, widthFrac: INK_WIDTH, enabled: DRAW_MODE });
                 ink.setStrokes(INK_BY_PAGE[n] || []);
                 ink.onDirty(() => markInkDirty(n));
                 INK_CONTROLLERS[n] = ink;
@@ -465,7 +480,10 @@
             const zb = VIEW_MODE === 'book' ? 'inline-block' : 'none';
             document.getElementById('zoom-in').style.display = zb;
             document.getElementById('zoom-out').style.display = zb;
-            if (VIEW_MODE === 'book') { document.getElementById('ink-toolbar').classList.remove('open'); ZOOM = 1; renderBook(); } else renderScroll();
+            if (VIEW_MODE === 'book') {
+                if (DRAW_MODE) setDrawMode(false);
+                ZOOM = 1; renderBook();
+            } else renderScroll();
             window.scrollTo({ top: 0 });
         }
 

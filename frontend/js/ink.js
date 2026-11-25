@@ -16,6 +16,7 @@ function createInk(canvas, opts) {
     let tool = opts.tool || 'pen';
     let color = opts.color || '#e11d48';
     let widthFrac = opts.widthFrac || 0.004;
+    let enabled = opts.enabled !== false;
 
     let strokes = [];           // [{color, width, points:[{x,y,p}]}]
     let undoStack = [];         // [{type:'add'|'erase'|'clear', ...}]
@@ -85,7 +86,7 @@ function createInk(canvas, opts) {
     }
 
     function onPointerDown(e) {
-        if (e.pointerType !== 'pen') return;
+        if (!enabled || e.pointerType !== 'pen') return;
         e.preventDefault();
         activePointerId = e.pointerId;
         try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
@@ -141,6 +142,7 @@ function createInk(canvas, opts) {
         setStrokes(arr) { strokes = Array.isArray(arr) ? arr.map(s => ({ color: s.color, width: s.width, points: s.points || [] })) : []; undoStack = []; redraw(); },
         getStrokes() { return strokes.map(s => ({ color: s.color, width: s.width, points: s.points })); },
         setTool(t) { tool = t === 'eraser' ? 'eraser' : 'pen'; },
+        setEnabled(v) { enabled = !!v; },
         setColor(hex) { color = hex; },
         setWidthFrac(frac) { widthFrac = frac; },
         undo() {
