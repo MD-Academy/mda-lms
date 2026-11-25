@@ -22,12 +22,25 @@
             border-radius: 8px; padding: 6px 12px; font-size: 13px; font-weight: 600; cursor: pointer; font-family: inherit; white-space: nowrap; }
         .view-toggle:hover { background: rgba(255,255,255,0.22); }
         #pdf-container { padding: 24px 12px 60px; display: flex; flex-direction: column; align-items: center; gap: 16px; }
-        #pdf-container canvas { max-width: 100%; box-shadow: 0 4px 20px rgba(0,0,0,0.4); background: #fff; }
+        .pdf-page { position: relative; max-width: 100%; }
+        .pdf-page canvas.pdf-render { display: block; width: 100%; box-shadow: 0 4px 20px rgba(0,0,0,0.4); background: #fff; }
+        .pdf-page canvas.ink-layer { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: pan-y; }
         #flipbook { margin: 20px auto; }
         #flipbook .stf__item { box-shadow: 0 4px 24px rgba(0,0,0,0.45); }
         #status { color: #e5e7eb; text-align: center; padding: 60px 20px; font-size: 15px; }
         /* Tiled watermark over the whole reading area */
         #watermark { position: fixed; inset: 48px 0 0 0; pointer-events: none; z-index: 20; background-repeat: repeat; opacity: 1; }
+        /* Pencil toolbar — fixed pill at the bottom, shown only in scroll view for PDFs */
+        #ink-toolbar { display: none; position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); z-index: 35;
+            background: #0a1e3d; border-radius: 26px; padding: 8px 10px; box-shadow: 0 6px 20px rgba(0,0,0,.4);
+            align-items: center; gap: 6px; }
+        #ink-toolbar.open { display: flex; }
+        #ink-toolbar button { border: none; background: rgba(255,255,255,0.1); color: #fff; width: 36px; height: 36px; border-radius: 50%;
+            font-size: 15px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+        #ink-toolbar button.active { background: #fff; color: #0a1e3d; }
+        #ink-toolbar .ink-swatch { width: 26px; height: 26px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.3); cursor: pointer; padding: 0; }
+        #ink-toolbar .ink-swatch.active { border-color: #fff; }
+        #ink-toolbar .ink-sep { width: 1px; height: 24px; background: rgba(255,255,255,0.25); margin: 0 2px; }
     </style>
 </head>
 <body oncontextmenu="return false;">
@@ -39,6 +52,7 @@
         <div class="rt-right">
             <button id="zoom-out" class="view-toggle" style="display:none;padding:6px 11px;font-size:16px;" onclick="zoomBook(-1)" title="Zoom out">−</button>
             <button id="zoom-in" class="view-toggle" style="display:none;padding:6px 11px;font-size:16px;" onclick="zoomBook(1)" title="Zoom in">+</button>
+            <button id="draw-toggle" class="view-toggle" style="display:none;" onclick="onDrawTap()">✏️ Draw</button>
             <button id="view-toggle" class="view-toggle" onclick="toggleView()">📖 Book view</button>
             <span class="rt-note">Read-only</span>
         </div>
@@ -46,13 +60,31 @@
     <div id="watermark"></div>
     <div id="pdf-container"><div id="status">Loading material…</div></div>
 
+    <div id="ink-toolbar">
+        <button id="ink-tool-pen" class="active" onclick="setInkTool('pen')" title="Pen">✏️</button>
+        <button id="ink-tool-eraser" onclick="setInkTool('eraser')" title="Eraser">🧹</button>
+        <div class="ink-sep"></div>
+        <button class="ink-swatch active" data-color="#e11d48" style="background:#e11d48;" onclick="setInkColor('#e11d48', this)"></button>
+        <button class="ink-swatch" data-color="#1d4ed8" style="background:#1d4ed8;" onclick="setInkColor('#1d4ed8', this)"></button>
+        <button class="ink-swatch" data-color="#15803d" style="background:#15803d;" onclick="setInkColor('#15803d', this)"></button>
+        <button class="ink-swatch" data-color="#111827" style="background:#111827;" onclick="setInkColor('#111827', this)"></button>
+        <div class="ink-sep"></div>
+        <button id="ink-width-thin" onclick="setInkWidth(0.0022, this)" title="Thin">S</button>
+        <button id="ink-width-med" class="active" onclick="setInkWidth(0.004, this)" title="Medium">M</button>
+        <button id="ink-width-thick" onclick="setInkWidth(0.007, this)" title="Thick">L</button>
+        <div class="ink-sep"></div>
+        <button onclick="inkUndo()" title="Undo">↩︎</button>
+        <button onclick="inkClearPage()" title="Clear this page">🗑️</button>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
     <script src="lib/pdfjs/pdf.min.js?v=1"></script>
     <script src="https://cdn.jsdelivr.net/npm/page-flip@2.0.7/dist/js/page-flip.browser.js"></script>
     <script src="js/config.js?v=1"></script>
     <script src="js/auth.js?v=1"></script>
+    <script src="js/ink.js?v=1"></script>
     <script>
-        document.getElementById('back-link').addEventListener('click', e => { e.preventDefault(); if (CURRENT_PAGE) saveProgressNow(CURRENT_PAGE); history.back(); });
+        document.getElementById('back-link').addEventListener('click', e => { e.preventDefault(); if (CURRENT_PAGE) saveProgressNow(CURRENT_PAGE); saveInkNow(); history.back(); });
 
         (async () => {
             const auth = await requireStudent();
@@ -72,6 +104,13 @@
                     .select('page').eq('user_id', READER_UID).eq('storage_path', path).maybeSingle();
                 if (rp && rp.page > 1) { CURRENT_PAGE = rp.page; LAST_SAVED_PAGE = rp.page; }
             } catch (e) { console.warn('[viewer] could not load reading progress:', e); }
+
+            // Pencil ink the student already drew on this file — one row per page, loaded in bulk.
+            try {
+                const { data: inkRows } = await db.from('pdf_ink_strokes')
+                    .select('page, strokes').eq('user_id', READER_UID).eq('storage_path', path);
+                (inkRows || []).forEach(r => { INK_BY_PAGE[r.page] = r.strokes; });
+            } catch (e) { console.warn('[viewer] could not load ink:', e); }
 
             // Gentle ownership watermark tiled across the reading area (same for everyone).
             const wmText = "Property of Medical Doctor Academy &amp; Debrecen-Eilat Medical Faculty";
@@ -134,6 +173,7 @@
                 PDF_DOC = await pdfjsLib.getDocument({ url: signedUrl }).promise;
                 done = true; clearTimeout(watchdog);
                 document.getElementById('view-toggle').style.display = 'inline-block';   // book view available for PDFs
+                document.getElementById('draw-toggle').style.display = 'inline-block';   // Pencil annotation available for PDFs
                 await renderScroll();
             } catch (err) {
                 done = true; clearTimeout(watchdog);
@@ -170,6 +210,67 @@
         let CURRENT_PAGE = 0, LAST_SAVED_PAGE = 0;
         let TOAST_SHOWN = false, SCROLL_HOOKED = false;
         let _saveTimer = null;
+
+        // ── PENCIL INK: per-page drawing layer, Scroll view only ──
+        const INK_BY_PAGE = {};        // page -> strokes JSON, loaded once up front
+        const INK_CONTROLLERS = {};    // page -> createInk() instance, scroll view only
+        const INK_DIRTY_PAGES = new Set();
+        let _inkSaveTimer = null;
+        let INK_TOOL = 'pen', INK_COLOR = '#e11d48', INK_WIDTH = 0.004;
+
+        function markInkDirty(page) {
+            INK_DIRTY_PAGES.add(page);
+            clearTimeout(_inkSaveTimer);
+            _inkSaveTimer = setTimeout(saveInkNow, 1200);
+        }
+        function saveInkNow() {
+            clearTimeout(_inkSaveTimer);
+            if (!INK_DIRTY_PAGES.size || !READER_UID) return;
+            const rows = [...INK_DIRTY_PAGES].map(p => ({
+                user_id: READER_UID, storage_path: READER_PATH, page: p,
+                strokes: INK_CONTROLLERS[p] ? INK_CONTROLLERS[p].getStrokes() : [],
+                updated_at: new Date().toISOString()
+            }));
+            INK_DIRTY_PAGES.clear();
+            db.from('pdf_ink_strokes').upsert(rows, { onConflict: 'user_id,storage_path,page' })
+                .then(({ error }) => { if (error) console.warn('[viewer] save ink failed:', error); });
+        }
+        function setInkTool(tool) {
+            INK_TOOL = tool;
+            Object.values(INK_CONTROLLERS).forEach(c => c.setTool(tool));
+            document.getElementById('ink-tool-pen').classList.toggle('active', tool === 'pen');
+            document.getElementById('ink-tool-eraser').classList.toggle('active', tool === 'eraser');
+        }
+        function setInkColor(hex, btn) {
+            INK_COLOR = hex;
+            Object.values(INK_CONTROLLERS).forEach(c => c.setColor(hex));
+            document.querySelectorAll('.ink-swatch').forEach(b => b.classList.toggle('active', b === btn));
+        }
+        function setInkWidth(frac, btn) {
+            INK_WIDTH = frac;
+            Object.values(INK_CONTROLLERS).forEach(c => c.setWidthFrac(frac));
+            document.querySelectorAll('#ink-width-thin,#ink-width-med,#ink-width-thick').forEach(b => b.classList.toggle('active', b === btn));
+        }
+        function inkUndo() {
+            const p = CURRENT_PAGE || 1;
+            if (INK_CONTROLLERS[p]) { INK_CONTROLLERS[p].undo(); markInkDirty(p); }
+        }
+        function inkClearPage() {
+            const p = CURRENT_PAGE || 1;
+            if (INK_CONTROLLERS[p]) { INK_CONTROLLERS[p].clear(); markInkDirty(p); }
+        }
+        function onDrawTap() {
+            if (VIEW_MODE === 'book') { showToast('Switch to 📄 Scroll view to draw with your Pencil.'); return; }
+            document.getElementById('ink-toolbar').classList.toggle('open');
+        }
+        function showToast(msg) {
+            const t = document.createElement('div');
+            t.textContent = msg;
+            t.style.cssText = 'position:fixed;top:64px;left:50%;transform:translateX(-50%);background:#0a1e3d;color:#fff;padding:8px 16px;border-radius:20px;font-size:13px;font-weight:600;z-index:40;box-shadow:0 4px 16px rgba(0,0,0,.35);opacity:0;transition:opacity .3s;pointer-events:none;';
+            document.body.appendChild(t);
+            requestAnimationFrame(() => { t.style.opacity = '1'; });
+            setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, 3000);
+        }
 
         function saveProgress(page) {
             if (!page || !READER_UID || page === LAST_SAVED_PAGE) return;
@@ -216,7 +317,7 @@
                 }, 900);
             }, { passive: true });
         }
-        window.addEventListener('pagehide', () => { if (CURRENT_PAGE) saveProgressNow(CURRENT_PAGE); });
+        window.addEventListener('pagehide', () => { if (CURRENT_PAGE) saveProgressNow(CURRENT_PAGE); saveInkNow(); });
 
         async function renderScroll() {
             const pdf = PDF_DOC; if (!pdf) return;
@@ -224,18 +325,44 @@
             container.style.display = 'flex';
             container.innerHTML = '';
             bookFlip = null;
+            // Capture whatever's currently drawn before tearing down — otherwise toggling to
+            // Book view and back to Scroll would silently revert to the strokes loaded at
+            // page-open time, discarding anything drawn in between.
+            Object.keys(INK_CONTROLLERS).forEach(p => {
+                INK_BY_PAGE[p] = INK_CONTROLLERS[p].getStrokes();
+                INK_CONTROLLERS[p].destroy();
+                delete INK_CONTROLLERS[p];
+            });
             const width = Math.min(900, window.innerWidth - 24);
             for (let n = 1; n <= pdf.numPages; n++) {
                 const page = await pdf.getPage(n);
                 const base = page.getViewport({ scale: 1 });
                 const scale = width / base.width;
                 const viewport = page.getViewport({ scale: scale * (window.devicePixelRatio || 1) });
+
+                const wrap = document.createElement('div');
+                wrap.className = 'pdf-page';
+                wrap.style.width = (viewport.width / (window.devicePixelRatio || 1)) + 'px';
+                wrap.dataset.page = n;
+
                 const canvas = document.createElement('canvas');
+                canvas.className = 'pdf-render';
                 canvas.width = viewport.width; canvas.height = viewport.height;
-                canvas.style.width = (viewport.width / (window.devicePixelRatio || 1)) + 'px';
                 canvas.dataset.page = n;
-                container.appendChild(canvas);
+                wrap.appendChild(canvas);
+
+                const inkCanvas = document.createElement('canvas');
+                inkCanvas.className = 'ink-layer';
+                inkCanvas.width = viewport.width; inkCanvas.height = viewport.height;
+                wrap.appendChild(inkCanvas);
+
+                container.appendChild(wrap);
                 await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+
+                const ink = createInk(inkCanvas, { tool: INK_TOOL, color: INK_COLOR, widthFrac: INK_WIDTH });
+                ink.setStrokes(INK_BY_PAGE[n] || []);
+                ink.onDirty(() => markInkDirty(n));
+                INK_CONTROLLERS[n] = ink;
             }
             hookScrollTracking();
             if (CURRENT_PAGE > 1) {
@@ -332,12 +459,13 @@
         });
 
         function toggleView() {
+            saveInkNow();
             VIEW_MODE = VIEW_MODE === 'scroll' ? 'book' : 'scroll';
             document.getElementById('view-toggle').textContent = VIEW_MODE === 'book' ? '📄 Scroll view' : '📖 Book view';
             const zb = VIEW_MODE === 'book' ? 'inline-block' : 'none';
             document.getElementById('zoom-in').style.display = zb;
             document.getElementById('zoom-out').style.display = zb;
-            if (VIEW_MODE === 'book') { ZOOM = 1; renderBook(); } else renderScroll();
+            if (VIEW_MODE === 'book') { document.getElementById('ink-toolbar').classList.remove('open'); ZOOM = 1; renderBook(); } else renderScroll();
             window.scrollTo({ top: 0 });
         }
 

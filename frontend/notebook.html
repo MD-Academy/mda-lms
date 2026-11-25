@@ -1,0 +1,175 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="icon" type="image/png" href="assets/images/favicon.png?v=1">
+    <title>Medical Doctor Academy — My Notebook</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="css/student.css?v=4">
+    <style>
+        .nb-toolbar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; background: #0a1e3d; border-radius: 26px;
+            padding: 8px 10px; margin-bottom: 16px; width: fit-content; }
+        .nb-toolbar button { border: none; background: rgba(255,255,255,0.1); color: #fff; width: 36px; height: 36px; border-radius: 50%;
+            font-size: 15px; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+        .nb-toolbar button.active { background: #fff; color: #0a1e3d; }
+        .nb-toolbar .ink-swatch { width: 26px; height: 26px; border-radius: 50%; border: 2px solid rgba(255,255,255,0.3); cursor: pointer; padding: 0; }
+        .nb-toolbar .ink-swatch.active { border-color: #fff; }
+        .nb-sep { width: 1px; height: 24px; background: rgba(255,255,255,0.25); margin: 0 2px; }
+        .nb-pager { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; font-size: 14px; color: var(--text-muted); }
+        .nb-pager button { padding: 6px 12px; }
+        .nb-page-wrap { position: relative; width: 100%; max-width: 760px; aspect-ratio: 1 / 1.3; background: #fff;
+            border-radius: 6px; box-shadow: 0 4px 20px rgba(0,0,0,0.15); margin: 0 auto; }
+        .nb-page-wrap canvas { position: absolute; inset: 0; width: 100%; height: 100%; touch-action: none; border-radius: 6px; }
+    </style>
+</head>
+<body>
+    <div class="layout" id="app-layout"></div>
+
+    <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+    <script src="js/config.js?v=1"></script>
+    <script src="js/auth.js?v=1"></script>
+    <script src="js/layout.js?v=1"></script>
+    <script src="js/ink.js?v=1"></script>
+    <script>
+        function esc(s){ return s ? String(s).replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])) : ''; }
+
+        let UID = null, SCOPE = null, BACK_HREF = 'courses.html';
+        let PAGES = [];          // [{page_index, strokes}], loaded/created locally
+        let CUR = 0;             // index into PAGES
+        let ink = null;
+        let dirty = false, saveTimer = null;
+
+        function markDirty() { dirty = true; clearTimeout(saveTimer); saveTimer = setTimeout(saveCurrentNow, 1200); }
+
+        function saveCurrentNow() {
+            clearTimeout(saveTimer);
+            if (!dirty || !UID || !PAGES[CUR]) return;
+            dirty = false;
+            const p = PAGES[CUR];
+            p.strokes = ink.getStrokes();
+            db.from('notebook_pages').upsert(
+                { user_id: UID, scope: SCOPE, page_index: p.page_index, strokes: p.strokes, updated_at: new Date().toISOString() },
+                { onConflict: 'user_id,scope,page_index' }
+            ).then(({ error }) => { if (error) console.warn('[notebook] save failed:', error); });
+        }
+
+        function renderPager() {
+            document.getElementById('nb-pos').textContent = `Page ${CUR + 1} of ${PAGES.length}`;
+            document.getElementById('nb-prev').disabled = CUR === 0;
+            document.getElementById('nb-next').disabled = CUR === PAGES.length - 1;
+            document.getElementById('nb-delete').disabled = PAGES.length <= 1;
+        }
+
+        function goToPage(idx) {
+            saveCurrentNow();
+            CUR = idx;
+            ink.setStrokes(PAGES[CUR].strokes || []);
+            renderPager();
+        }
+
+        function addPage() {
+            saveCurrentNow();
+            const nextIndex = PAGES.length ? Math.max(...PAGES.map(p => p.page_index)) + 1 : 0;
+            PAGES.push({ page_index: nextIndex, strokes: [] });
+            goToPage(PAGES.length - 1);
+        }
+
+        async function deletePage() {
+            if (PAGES.length <= 1) return;
+            const ok = await confirmDialog({
+                title: 'Delete this page?',
+                message: `Page ${CUR + 1} and everything written on it will be permanently deleted. This can't be undone.`,
+                confirmText: 'Delete page', danger: true
+            });
+            if (!ok) return;
+            const p = PAGES[CUR];
+            PAGES.splice(CUR, 1);
+            db.from('notebook_pages').delete().eq('user_id', UID).eq('scope', SCOPE).eq('page_index', p.page_index)
+                .then(({ error }) => { if (error) console.warn('[notebook] delete failed:', error); });
+            goToPage(Math.min(CUR, PAGES.length - 1));
+        }
+
+        function setTool(tool) {
+            ink.setTool(tool);
+            document.getElementById('nb-tool-pen').classList.toggle('active', tool === 'pen');
+            document.getElementById('nb-tool-eraser').classList.toggle('active', tool === 'eraser');
+        }
+        function setColor(hex, btn) {
+            ink.setColor(hex);
+            document.querySelectorAll('#nb-toolbar .ink-swatch').forEach(b => b.classList.toggle('active', b === btn));
+        }
+        function setWidth(frac, btn) {
+            ink.setWidthFrac(frac);
+            document.querySelectorAll('#nb-width-thin,#nb-width-med,#nb-width-thick').forEach(b => b.classList.toggle('active', b === btn));
+        }
+
+        window.addEventListener('pagehide', saveCurrentNow);
+
+        (async () => {
+            const auth = await requireStudent();
+            if (!auth) return;
+            UID = auth.session.user.id;
+
+            const params = new URLSearchParams(location.search);
+            const courseId = params.get('course');
+            const title = params.get('title') || 'My Notebook';
+            SCOPE = courseId ? ('course:' + courseId) : 'booklets';
+            BACK_HREF = courseId ? ('course.html?id=' + encodeURIComponent(courseId)) : 'booklets.html';
+
+            renderLayout(courseId ? 'courses' : 'booklets', title, 'Free-write notes, saved with your Pencil', auth.profile);
+
+            document.getElementById('page-content').innerHTML = `
+                ${crumbs(courseId
+                    ? [{ label: 'My Courses', href: 'courses.html' }, { label: esc(title), href: BACK_HREF }, { label: 'My Notebook' }]
+                    : [{ label: 'Booklets', href: 'booklets.html' }, { label: 'Notebook' }])}
+                <a class="btn btn-ghost" href="${BACK_HREF}" style="margin-bottom:18px;display:inline-block;">← Back</a>
+
+                <div class="nb-toolbar" id="nb-toolbar">
+                    <button id="nb-tool-pen" class="active" onclick="setTool('pen')" title="Pen">✏️</button>
+                    <button id="nb-tool-eraser" onclick="setTool('eraser')" title="Eraser">🧹</button>
+                    <div class="nb-sep"></div>
+                    <button class="ink-swatch active" style="background:#111827;" onclick="setColor('#111827', this)"></button>
+                    <button class="ink-swatch" style="background:#e11d48;" onclick="setColor('#e11d48', this)"></button>
+                    <button class="ink-swatch" style="background:#1d4ed8;" onclick="setColor('#1d4ed8', this)"></button>
+                    <button class="ink-swatch" style="background:#15803d;" onclick="setColor('#15803d', this)"></button>
+                    <div class="nb-sep"></div>
+                    <button id="nb-width-thin" onclick="setWidth(0.0022, this)" title="Thin">S</button>
+                    <button id="nb-width-med" class="active" onclick="setWidth(0.004, this)" title="Medium">M</button>
+                    <button id="nb-width-thick" onclick="setWidth(0.007, this)" title="Thick">L</button>
+                    <div class="nb-sep"></div>
+                    <button onclick="ink.undo(); markDirty();" title="Undo">↩︎</button>
+                    <button onclick="ink.clear(); markDirty();" title="Clear this page">🗑️</button>
+                </div>
+
+                <div class="nb-pager">
+                    <button class="btn btn-ghost" id="nb-prev" onclick="goToPage(CUR-1)">‹ Prev</button>
+                    <span id="nb-pos"></span>
+                    <button class="btn btn-ghost" id="nb-next" onclick="goToPage(CUR+1)">Next ›</button>
+                    <button class="btn btn-ghost" onclick="addPage()">+ Add page</button>
+                    <button class="btn btn-ghost" id="nb-delete" onclick="deletePage()">🗑️ Delete page</button>
+                </div>
+
+                <div class="nb-page-wrap">
+                    <canvas id="nb-canvas"></canvas>
+                </div>`;
+
+            const { data, error } = await db.from('notebook_pages').select('page_index, strokes').eq('user_id', UID).eq('scope', SCOPE).order('page_index');
+            if (error) console.warn('[notebook] load failed:', error);
+            PAGES = (data && data.length) ? data : [{ page_index: 0, strokes: [] }];
+
+            const canvas = document.getElementById('nb-canvas');
+            const rect = canvas.getBoundingClientRect();
+            const dpr = window.devicePixelRatio || 1;
+            canvas.width = Math.round(rect.width * dpr);
+            canvas.height = Math.round(rect.height * dpr);
+
+            ink = createInk(canvas, { tool: 'pen', color: '#111827', widthFrac: 0.004 });
+            ink.onDirty(markDirty);
+            ink.setStrokes(PAGES[CUR].strokes || []);
+            renderPager();
+        })();
+    </script>
+</body>
+</html>

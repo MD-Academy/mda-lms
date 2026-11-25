@@ -26,7 +26,9 @@
             const auth = await requireStudent();
             if (!auth) return;
             renderLayout('booklets', 'Digital Booklets', 'Exam-simulation booklets', auth.profile);
-            document.getElementById('page-content').innerHTML = `<div id="box"><div class="loader">Loading booklets…</div></div>`;
+            document.getElementById('page-content').innerHTML = `
+                <a class="btn btn-primary" href="notebook.html?title=${encodeURIComponent('Booklets Notebook')}" style="margin-bottom:16px;display:inline-block;">📓 Booklets Notebook</a>
+                <div id="box"><div class="loader">Loading booklets…</div></div>`;
 
             const { data, error } = await db.from('booklets')
                 .select('id, title, type, storage_path, external_url, is_visible, created_at')
