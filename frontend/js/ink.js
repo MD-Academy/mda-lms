@@ -140,10 +140,22 @@ function createInk(canvas, opts) {
     function onPointerUp(e) { if (e.pointerId === activePointerId) finishStroke(); }
     function onPointerCancel(e) { if (e.pointerId === activePointerId) finishStroke(); }
 
+    // iOS starts its own long-press gesture recognizer (text-selection loupe /
+    // Lookup) straight off the underlying touch, independent of pointer events
+    // and not fully silenced by -webkit-user-select/-webkit-touch-callout alone.
+    // Every new stroke's touch-down briefly pauses before moving (same as
+    // starting any letter), which is enough to trigger it and stalls ~1s before
+    // the page hands the touch back to us — only while this layer is actually
+    // armed for drawing, so it never swallows normal finger scrolling.
+    function onTouchStart(e) { if (enabled) e.preventDefault(); }
+    function onTouchMove(e) { if (enabled) e.preventDefault(); }
+
     canvas.addEventListener('pointerdown', onPointerDown);
     canvas.addEventListener('pointermove', onPointerMove);
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointercancel', onPointerCancel);
+    canvas.addEventListener('touchstart', onTouchStart, { passive: false });
+    canvas.addEventListener('touchmove', onTouchMove, { passive: false });
 
     return {
         setStrokes(arr) { strokes = Array.isArray(arr) ? arr.map(s => ({ color: s.color, width: s.width, points: s.points || [] })) : []; undoStack = []; redraw(); },
@@ -180,6 +192,8 @@ function createInk(canvas, opts) {
             canvas.removeEventListener('pointermove', onPointerMove);
             canvas.removeEventListener('pointerup', onPointerUp);
             canvas.removeEventListener('pointercancel', onPointerCancel);
+            canvas.removeEventListener('touchstart', onTouchStart);
+            canvas.removeEventListener('touchmove', onTouchMove);
         }
     };
 }
