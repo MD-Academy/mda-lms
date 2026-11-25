@@ -123,7 +123,14 @@ function createInk(canvas, opts) {
             if (liveStroke.points.length) {
                 strokes.push(liveStroke);
                 undoStack.push({ type: 'add', stroke: liveStroke });
-                redraw();
+                // Paint just the finished stroke on top of what's already there —
+                // NOT a full redraw(). Clearing + re-rendering every past stroke on
+                // every single stroke completion is O(total strokes so far) each
+                // time, so a page of real handwriting (many short strokes) gets
+                // slower with every line, stalling input between strokes. A plain
+                // underline (one long stroke) never showed it.
+                ctx.strokeStyle = liveStroke.color;
+                strokePath(liveStroke.points, liveStroke.width * canvas.width);
                 fireDirty();
             }
             liveStroke = null;
