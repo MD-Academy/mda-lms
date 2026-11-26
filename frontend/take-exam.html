@@ -56,9 +56,11 @@
                 </div>
                 <div id="questions">${QUESTIONS.map((q, i) => {
                     const opts = Array.isArray(q.options_json) ? q.options_json : [];
+                    const imgs = Array.isArray(q.images) ? q.images : [];
                     return `<div class="q-card" id="q-${q.id}">
                         <div class="q-num">Question ${i+1} of ${QUESTIONS.length}</div>
                         <div class="q-text">${esc(q.question_text)}</div>
+                        ${imgs.map(u => `<img src="${esc(u)}" alt="" style="max-width:100%;border-radius:8px;margin:10px 0;display:block;">`).join('')}
                         ${opts.map((o, oi) => `
                             <label class="opt" onclick="pick('${q.id}', ${oi}, this)">
                                 <input type="radio" name="q-${q.id}" value="${oi}"> <span>${esc(o)}</span>

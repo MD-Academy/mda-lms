@@ -148,7 +148,7 @@
             const [recRes, mRes, qRes, sRes] = await Promise.all([
                 db.from('recordings').select('id, title, professor, recorded_date, aws_url, is_visible, kind, order_index').eq('room_id', roomId).eq('kind', 'lecture').order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true }),
                 db.from('materials').select('id, title, type, storage_path, external_url, category, is_visible, created_at, order_index').eq('room_id', roomId).order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true }),
-                db.from('quizzes').select('id, title, is_visible').eq('room_id', roomId),
+                db.from('quizzes').select('id, title, is_visible, pass_threshold').eq('room_id', roomId),
                 db.from('app_settings').select('key, value').in('key', ['banner_presentations', 'banner_lectures', 'banner_quizzes'])
             ]);
 
@@ -175,7 +175,7 @@
             // This student's own latest attempt per quiz (for a status line + "View my answers").
             const quizAttemptByQuiz = {};
             if (quizzes.length) {
-                const { data: qaData } = await db.from('quiz_attempts').select('quiz_id, score, completed_at')
+                const { data: qaData } = await db.from('quiz_attempts').select('quiz_id, score, passed, completed_at')
                     .in('quiz_id', quizzes.map(q => q.id)).order('completed_at', { ascending: false });
                 (qaData || []).forEach(a => { if (!quizAttemptByQuiz[a.quiz_id]) quizAttemptByQuiz[a.quiz_id] = a; });
             }
@@ -257,9 +257,10 @@
                     else body = quizzes.map(q => {
                         const attempt = quizAttemptByQuiz[q.id];
                         const action = `<button class="btn btn-primary" onclick="location.href='take-quiz.html?id=${encodeURIComponent(q.id)}'">${attempt ? 'Retake Quiz' : 'Start Quiz'}</button>`;
-                        let sub = 'Answer all questions correctly to pass';
+                        const threshold = q.pass_threshold || 100;
+                        let sub = threshold >= 100 ? 'Answer all questions correctly to pass' : `Score at least ${threshold}% to pass`;
                         if (attempt) {
-                            const pass = attempt.score >= 100;
+                            const pass = !!attempt.passed;
                             sub += `<br><span style="color:${pass ? 'var(--green)' : 'var(--text-muted)'};font-weight:600;">Last attempt: ${Math.round(attempt.score)}%${pass ? ' — Passed ✓' : ''}</span> · <a href="quiz-review.html?id=${encodeURIComponent(q.id)}" style="color:var(--blue-500);font-weight:600;">View my answers</a>`;
                         }
                         return itemRow({ locked: false, icon: IC_QUIZ, title: esc(q.title || 'Quiz'), sub, action });

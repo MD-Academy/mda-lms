@@ -982,15 +982,22 @@ def _to_date(val):
         return None
 
 
-def _fetch_all(table: str, columns: str, page_size: int = 1000):
+def _fetch_all(table: str, columns: str, build=None, page_size: int = 1000):
     """Select() with no .range() is silently capped at PostgREST's default
     max-rows (1000 on Supabase), so any table that grows past that loses its
     oldest/newest rows depending on ordering. Page through explicitly so
-    callers always see the full table regardless of its size."""
+    callers always see the full table regardless of its size.
+
+    `build`, if given, is applied to the query before `.range()` is added —
+    e.g. `lambda q: q.eq("exam_id", exam_id).order("order_index")` — so this
+    also covers filtered/ordered reads, not just whole-table scans."""
     rows = []
     start = 0
     while True:
-        batch = supabase.table(table).select(columns).range(start, start + page_size - 1).execute().data or []
+        q = supabase.table(table).select(columns)
+        if build:
+            q = build(q)
+        batch = q.range(start, start + page_size - 1).execute().data or []
         rows.extend(batch)
         if len(batch) < page_size:
             break
@@ -1280,8 +1287,8 @@ def _run_daily_reminders(force=False):
             if qs:
                 quizzes_by_course[cid2] = qs
         passed_by = {}
-        for a in (supabase.table("quiz_attempts").select("quiz_id, student_id, score").execute().data or []):
-            if a.get("score") is not None and float(a["score"]) >= 100:   # passed a quiz = all correct (100%)
+        for a in _fetch_all("quiz_attempts", "quiz_id, student_id, passed"):
+            if a.get("passed"):   # per-quiz pass_threshold, stored at submit time
                 passed_by.setdefault(a["student_id"], set()).add(a["quiz_id"])
 
         for s in students_active:
@@ -1517,11 +1524,16 @@ def _qb_strip_html(s: str) -> str:
 @app.post("/admin/import-question-bank")
 def import_question_bank(body: ImportQBankReq, _=Depends(get_superadmin_user)):
     """Import a Moodle XML question export into the reusable question bank.
-    Keeps single-answer multiple-choice questions only; skips short-answer,
-    descriptions, and questions containing images. Text is stripped to plain
-    text. Idempotent-ish: a question whose exact text is already in the bank is
+    Keeps single-answer multiple-choice questions only; skips short-answer and
+    other unsupported types. Text is stripped to plain text; <generalfeedback>
+    is kept as an explanation (shown after a student reviews an attempt), and
+    embedded images are uploaded to the question-images bucket and kept as a
+    separate URL list rather than inlined as HTML — question text is rendered
+    as escaped plain text everywhere, so images are never part of that string.
+    Idempotent-ish: a question whose exact text is already in the bank is
     skipped, so re-importing the same file doesn't duplicate."""
     import base64 as _b64
+    import uuid as _uuid
     import xml.etree.ElementTree as ET
 
     raw = (body.xml_base64 or "").strip()
@@ -1545,10 +1557,40 @@ def import_question_bank(body: ImportQBankReq, _=Depends(get_superadmin_user)):
     parsed = []
     current_category = None
     seen_texts = set()   # de-dup within this file
+    duplicate_samples = []   # a few skipped question texts, so the admin can see which ones
 
     def _raw_text(el):
         t = el.find("text") if el is not None else None
         return (t.text or "") if (t is not None and t.text) else ""
+
+    def _upload_question_images(q_el):
+        """Decode every embedded base64 <file> anywhere under this <question>
+        node (Moodle nests them inside <questiontext>/<answer>, not as direct
+        children) and upload each to the public question-images bucket.
+        Returns the list of public URLs actually uploaded (may be empty)."""
+        urls = []
+        for f in q_el.iter("file"):
+            b64 = (f.text or "").strip()
+            if not b64:
+                continue
+            try:
+                img_bytes = _b64.b64decode(b64)
+            except Exception:
+                continue
+            if not img_bytes:
+                continue
+            name = f.get("name") or "image"
+            ext = (name.rsplit(".", 1)[-1] if "." in name else "png").lower()
+            if ext not in ("png", "jpg", "jpeg", "gif", "webp"):
+                ext = "png"
+            content_type = f"image/{'jpeg' if ext == 'jpg' else ext}"
+            path = f"{_uuid.uuid4()}.{ext}"
+            try:
+                supabase.storage.from_("question-images").upload(path, img_bytes, {"content-type": content_type})
+                urls.append(f"{SUPABASE_URL}/storage/v1/object/public/question-images/{path}")
+            except Exception as e:
+                logger.warning("Question-image upload failed: %s", e)
+        return urls
 
     for q in root.findall("question"):
         qtype = q.get("type")
@@ -1571,12 +1613,18 @@ def import_question_bank(body: ImportQBankReq, _=Depends(get_superadmin_user)):
 
         qtext_raw = _raw_text(q.find("questiontext"))
         answers_raw = [(_raw_text(a), a.get("fraction", "0")) for a in q.findall("answer")]
+        feedback_raw = _raw_text(q.find("generalfeedback"))
 
-        # Skip anything with an embedded image/file — text-only for v1.
+        # Embedded image/file: extract and upload instead of skipping the
+        # whole question. Only fall back to skipping if detection fired but
+        # nothing could actually be extracted.
         blob = qtext_raw + " " + " ".join(t for t, _ in answers_raw)
+        images = []
         if "<img" in blob.lower() or "@@pluginfile@@" in blob.lower() or q.find("file") is not None:
-            counts["skipped_image"] += 1
-            continue
+            images = _upload_question_images(q)
+            if not images:
+                counts["skipped_image"] += 1
+                continue
 
         options, fractions = [], []
         for txt, frac in answers_raw:
@@ -1599,6 +1647,8 @@ def import_question_bank(body: ImportQBankReq, _=Depends(get_superadmin_user)):
         key = question_text.lower()
         if key in seen_texts:
             counts["duplicates"] += 1
+            if len(duplicate_samples) < 50:
+                duplicate_samples.append(question_text[:80])
             continue
         seen_texts.add(key)
 
@@ -1607,14 +1657,19 @@ def import_question_bank(body: ImportQBankReq, _=Depends(get_superadmin_user)):
             "question_text": question_text,
             "options_json": options,
             "correct_answer_index": correct_index,
+            "explanation": _qb_strip_html(feedback_raw) or None,
+            "images": images,
             "source": "moodle",
         })
 
     # De-dup against what's already in the bank (so re-import doesn't duplicate).
+    # _fetch_all, not a plain select() — the bank can hold well over 1000 rows
+    # (this import alone adds ~1,836), and a plain select() silently caps at
+    # PostgREST's default max-rows, which would let real duplicates through.
     if parsed:
         existing = set()
         try:
-            rows = supabase.table("question_bank").select("question_text").execute().data or []
+            rows = _fetch_all("question_bank", "question_text")
             existing = {(r.get("question_text") or "").lower() for r in rows}
         except Exception:
             pass
@@ -1622,6 +1677,8 @@ def import_question_bank(body: ImportQBankReq, _=Depends(get_superadmin_user)):
         for p in parsed:
             if p["question_text"].lower() in existing:
                 counts["duplicates"] += 1
+                if len(duplicate_samples) < 50:
+                    duplicate_samples.append(p["question_text"][:80])
             else:
                 fresh.append(p)
         # Insert in chunks.
@@ -1634,7 +1691,7 @@ def import_question_bank(body: ImportQBankReq, _=Depends(get_superadmin_user)):
                 logger.error("Question-bank insert failed: %s", e)
                 raise HTTPException(status_code=500, detail=f"Import failed while saving: {str(e)}")
 
-    return {"success": True, **counts}
+    return {"success": True, **counts, "duplicate_samples": duplicate_samples}
 
 
 @app.post("/exams/import-pdf")
@@ -1996,7 +2053,8 @@ def student_exam_questions(body: ExamQReq, authorization: str = Header(...)):
     max_a = e.get("max_attempts")
     if max_a and used >= max_a:
         raise HTTPException(status_code=403, detail=f"You've used all {max_a} attempt(s) for this exam.")
-    qs = supabase.table("exam_questions").select("id, question_text, options_json, order_index").eq("exam_id", body.exam_id).order("order_index").execute().data or []
+    qs = _fetch_all("exam_questions", "id, question_text, options_json, order_index, images",
+                     lambda q: q.eq("exam_id", body.exam_id).order("order_index"))
     return {
         "exam": {"id": e["id"], "title": e["title"], "description": e.get("description"),
                  "pass_threshold": e["pass_threshold"], "time_limit_minutes": e.get("time_limit_minutes"),
@@ -2020,8 +2078,8 @@ def student_exam_review(body: ExamReviewReq, authorization: str = Header(...)):
     e = _verify_exam_access(user.id, body.exam_id)
     if e.get("type") != "manual":
         raise HTTPException(status_code=400, detail="This exam has no answers to review.")
-    qs = supabase.table("exam_questions").select("id, question_text, options_json, correct_answer_index, order_index") \
-        .eq("exam_id", body.exam_id).order("order_index").execute().data or []
+    qs = _fetch_all("exam_questions", "id, question_text, options_json, correct_answer_index, order_index, explanation, images",
+                     lambda q: q.eq("exam_id", body.exam_id).order("order_index"))
     attempts = supabase.table("exam_attempts").select("score, passed, answers_json, completed_at") \
         .eq("exam_id", body.exam_id).eq("student_id", user.id).limit(1).execute().data
     attempt = attempts[0] if attempts else None
@@ -2037,7 +2095,8 @@ def student_exam_review(body: ExamReviewReq, authorization: str = Header(...)):
             pass
         questions.append({
             "id": q["id"], "question_text": q["question_text"], "options_json": q["options_json"],
-            "picked_index": picked, "was_correct": was_correct
+            "picked_index": picked, "was_correct": was_correct,
+            "explanation": q.get("explanation"), "images": q.get("images") or []
         })
 
     return {
@@ -2052,7 +2111,8 @@ def student_exam_submit(body: ExamSubmitReq, authorization: str = Header(...)):
     from datetime import datetime
     user = _require_active_student(authorization)
     e = _verify_exam_access(user.id, body.exam_id)
-    qs = supabase.table("exam_questions").select("id, correct_answer_index, order_index").eq("exam_id", body.exam_id).order("order_index").execute().data or []
+    qs = _fetch_all("exam_questions", "id, correct_answer_index, order_index",
+                     lambda q: q.eq("exam_id", body.exam_id).order("order_index"))
     if not qs:
         raise HTTPException(status_code=400, detail="This exam has no questions yet.")
 
@@ -2093,7 +2153,7 @@ def student_exam_submit(body: ExamSubmitReq, authorization: str = Header(...)):
             "attempts_used": used + 1, "max_attempts": max_a}
 
 
-# ── STUDENT PER-LESSON QUIZZES (10/10 to pass, with cooldown) ──
+# ── STUDENT PER-LESSON QUIZZES (configurable question count / pass threshold, with cooldown) ──
 
 class QuizQReq(BaseModel):
     quiz_id: str
@@ -2104,7 +2164,7 @@ class QuizSubmitReq(BaseModel):
 
 
 def _verify_quiz_access(user_id: str, quiz_id: str):
-    qz = supabase.table("quizzes").select("id, room_id, title, time_limit_minutes, cooldown_minutes, is_visible").eq("id", quiz_id).limit(1).execute().data
+    qz = supabase.table("quizzes").select("id, room_id, title, time_limit_minutes, cooldown_minutes, is_visible, required_question_count, pass_threshold").eq("id", quiz_id).limit(1).execute().data
     if not qz or not qz[0].get("is_visible"):
         raise HTTPException(status_code=403, detail="This quiz isn't available.")
     q = qz[0]
@@ -2159,9 +2219,12 @@ def _cooldown_remaining(user_id: str, quiz_id: str, cooldown_minutes: int):
 def student_quiz_questions(body: QuizQReq, authorization: str = Header(...)):
     user = _require_active_student(authorization)
     q = _verify_quiz_access(user.id, body.quiz_id)
-    qs = supabase.table("quiz_questions").select("id, question_text, options_json, order_index").eq("quiz_id", body.quiz_id).order("order_index").execute().data or []
+    qs = _fetch_all("quiz_questions", "id, question_text, options_json, order_index, images",
+                     lambda qq: qq.eq("quiz_id", body.quiz_id).order("order_index"))
     return {
-        "quiz": {"id": q["id"], "title": q.get("title"), "time_limit_minutes": q.get("time_limit_minutes"), "cooldown_minutes": q.get("cooldown_minutes")},
+        "quiz": {"id": q["id"], "title": q.get("title"), "time_limit_minutes": q.get("time_limit_minutes"),
+                 "cooldown_minutes": q.get("cooldown_minutes"), "required_question_count": q.get("required_question_count") or 10,
+                 "pass_threshold": q.get("pass_threshold") or 100},
         "questions": qs,
         "cooldown_remaining": _cooldown_remaining(user.id, body.quiz_id, q.get("cooldown_minutes") or 0)
     }
@@ -2177,7 +2240,8 @@ def student_quiz_submit(body: QuizSubmitReq, authorization: str = Header(...)):
     if remaining > 0:
         raise HTTPException(status_code=403, detail=f"Please wait {remaining // 60}m {remaining % 60}s before retaking this quiz.")
 
-    qs = supabase.table("quiz_questions").select("id, correct_answer_index, order_index").eq("quiz_id", body.quiz_id).order("order_index").execute().data or []
+    qs = _fetch_all("quiz_questions", "id, correct_answer_index, order_index",
+                     lambda qq: qq.eq("quiz_id", body.quiz_id).order("order_index"))
     if not qs:
         raise HTTPException(status_code=400, detail="This quiz has no questions yet.")
 
@@ -2195,14 +2259,15 @@ def student_quiz_submit(body: QuizSubmitReq, authorization: str = Header(...)):
             wrong.append(i)
 
     score = round(correct / total * 100)
-    passed = (correct == total)   # 10/10 rule: every question must be correct
+    passed = score >= (q.get("pass_threshold") or 100)   # configurable per quiz; defaults to the old "all correct" rule
     supabase.table("quiz_attempts").insert({
         "student_id": user.id, "quiz_id": body.quiz_id,
-        "score": score, "answers_json": body.answers,
+        "score": score, "passed": passed, "answers_json": body.answers,
         "completed_at": datetime.now(timezone.utc).isoformat()
     }).execute()
 
-    return {"score": score, "passed": passed, "total": total, "correct": correct, "wrong": wrong}
+    return {"score": score, "passed": passed, "total": total, "correct": correct, "wrong": wrong,
+            "pass_threshold": q.get("pass_threshold") or 100}
 
 
 class QuizReviewReq(BaseModel):
@@ -2217,9 +2282,9 @@ def student_quiz_review(body: QuizReviewReq, authorization: str = Header(...)):
     real answer can't be read out of the network response either."""
     user = _require_active_student(authorization)
     q = _verify_quiz_access(user.id, body.quiz_id)
-    qs = supabase.table("quiz_questions").select("id, question_text, options_json, correct_answer_index, order_index") \
-        .eq("quiz_id", body.quiz_id).order("order_index").execute().data or []
-    attempts = supabase.table("quiz_attempts").select("score, answers_json, completed_at") \
+    qs = _fetch_all("quiz_questions", "id, question_text, options_json, correct_answer_index, order_index, explanation, images",
+                     lambda qq: qq.eq("quiz_id", body.quiz_id).order("order_index"))
+    attempts = supabase.table("quiz_attempts").select("score, passed, answers_json, completed_at") \
         .eq("quiz_id", body.quiz_id).eq("student_id", user.id) \
         .order("completed_at", desc=True).limit(1).execute().data
     attempt = attempts[0] if attempts else None
@@ -2235,13 +2300,14 @@ def student_quiz_review(body: QuizReviewReq, authorization: str = Header(...)):
             pass
         questions.append({
             "id": q2["id"], "question_text": q2["question_text"], "options_json": q2["options_json"],
-            "picked_index": picked, "was_correct": was_correct
+            "picked_index": picked, "was_correct": was_correct,
+            "explanation": q2.get("explanation"), "images": q2.get("images") or []
         })
 
     return {
-        "quiz": {"id": q["id"], "title": q.get("title")},
+        "quiz": {"id": q["id"], "title": q.get("title"), "pass_threshold": q.get("pass_threshold") or 100},
         "questions": questions,
-        "attempt": {"score": attempt["score"], "completed_at": attempt["completed_at"]} if attempt else None
+        "attempt": {"score": attempt["score"], "passed": attempt.get("passed"), "completed_at": attempt["completed_at"]} if attempt else None
     }
 
 

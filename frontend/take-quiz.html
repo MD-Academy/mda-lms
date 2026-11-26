@@ -57,13 +57,17 @@
                 <div class="exam-meta">
                     ${QUIZ.time_limit_minutes ? `<span class="timer" id="timer"></span>` : ''}
                     <h2>${esc(QUIZ.title || 'Quiz')}</h2>
-                    <p>Answer <strong>all ${QUESTIONS.length}</strong> questions correctly to pass.</p>
+                    <p>${(QUIZ.pass_threshold || 100) >= 100
+                        ? `Answer <strong>all ${QUESTIONS.length}</strong> questions correctly to pass.`
+                        : `Score at least <strong>${QUIZ.pass_threshold}%</strong> to pass.`}</p>
                 </div>
                 <div id="questions">${QUESTIONS.map((q, i) => {
                     const opts = Array.isArray(q.options_json) ? q.options_json : [];
+                    const imgs = Array.isArray(q.images) ? q.images : [];
                     return `<div class="q-card" id="q-${q.id}">
                         <div class="q-num">Question ${i+1} of ${QUESTIONS.length}</div>
                         <div class="q-text">${esc(q.question_text)}</div>
+                        ${imgs.map(u => `<img src="${esc(u)}" alt="" style="max-width:100%;border-radius:8px;margin:10px 0;display:block;">`).join('')}
                         ${opts.map((o, oi) => `<label class="opt" onclick="pick('${q.id}', ${oi}, this)"><input type="radio" name="q-${q.id}" value="${oi}"> <span>${esc(o)}</span></label>`).join('')}
                     </div>`;
                 }).join('')}</div>
@@ -114,7 +118,7 @@
                 <div class="result-card">
                     <div class="r-score" style="color:${pass ? 'var(--green)' : 'var(--red)'};">${res.score}%</div>
                     <div class="r-badge ${pass ? 'pass' : 'fail'}">${pass ? '✓ Passed' : '✕ Not passed'}</div>
-                    <p style="color:var(--text-muted);">You got ${res.correct} of ${res.total} correct. ${pass ? 'Perfect — you nailed it! 🎉' : 'You need every question correct to pass.'}</p>
+                    <p style="color:var(--text-muted);">You got ${res.correct} of ${res.total} correct. ${pass ? 'Great work! 🎉' : ((res.pass_threshold || 100) >= 100 ? 'You need every question correct to pass.' : `You need at least ${res.pass_threshold}% to pass.`)}</p>
                     ${(!pass && res.wrong && res.wrong.length) ? `<div class="r-review"><strong>Questions to review:</strong> ${res.wrong.map(n => '#' + n).join(', ')}.<br><span style="color:var(--text-muted);">Review these and try again after the short cooldown. You've got this. 💪</span></div>` : ''}
                     <div style="margin-top:22px;"><a class="btn btn-ghost" onclick="history.back()" style="cursor:pointer;">Back to Subject</a></div>
                 </div>`;

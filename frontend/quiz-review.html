@@ -13,6 +13,8 @@
         .rv-tag.correct { background: #dcfce7; color: #15803d; }
         .rv-tag.wrong { background: #fee2e2; color: #b91c1c; }
         .opt.picked { border-color: var(--blue-500); background: #eff5ff; }
+        .q-explain { margin-top: 10px; padding: 10px 14px; background: #fffbeb; border: 1px solid #fde68a; border-radius: 8px; font-size: 13.5px; color: #78350f; }
+        .q-explain strong { color: #92400e; }
     </style>
 </head>
 <body>
@@ -48,7 +50,7 @@
                 return;
             }
 
-            const pass = attempt.score >= 100;
+            const pass = !!attempt.passed;
             content.innerHTML = `
                 <div class="exam-meta">
                     <h2>${esc(quiz.title || 'Quiz')}</h2>
@@ -56,10 +58,13 @@
                 </div>
                 ${(questions || []).map((q, i) => {
                     const opts = Array.isArray(q.options_json) ? q.options_json : [];
+                    const imgs = Array.isArray(q.images) ? q.images : [];
                     return `<div class="q-card">
                         <div class="q-num">Question ${i + 1} of ${questions.length}${q.picked_index == null ? ' <span style="color:var(--text-muted);font-weight:400;">— not answered</span>' : `<span class="rv-tag ${q.was_correct ? 'correct' : 'wrong'}">${q.was_correct ? 'Correct' : 'Incorrect'}</span>`}</div>
                         <div class="q-text">${esc(q.question_text)}</div>
+                        ${imgs.map(u => `<img src="${esc(u)}" alt="" style="max-width:100%;border-radius:8px;margin:10px 0;display:block;">`).join('')}
                         ${opts.map((o, oi) => `<div class="opt${oi === q.picked_index ? ' picked' : ''}">${esc(o)}${oi === q.picked_index ? ' <strong>(your answer)</strong>' : ''}</div>`).join('')}
+                        ${q.explanation ? `<div class="q-explain"><strong>Explanation:</strong> ${esc(q.explanation)}</div>` : ''}
                     </div>`;
                 }).join('')}
                 <div style="margin-top:8px;"><a class="btn btn-ghost" onclick="history.back()" style="cursor:pointer;">Back</a></div>`;
