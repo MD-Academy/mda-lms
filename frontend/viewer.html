@@ -222,6 +222,19 @@
         let INK_TOOL = 'pen', INK_COLOR = '#e11d48', INK_WIDTH = 0.004;
         let DRAW_MODE = false;  // while true: scrolling is locked so the page can't shift mid-stroke
 
+        // ── SCROLL VIEW RENDER WINDOW ──
+        // Pages are rendered only near where the student is reading, not all at
+        // once — a long booklet (100+ pages) rendered fully upfront, each page as
+        // a full-res canvas PLUS an equally large ink-layer canvas at up to 3x
+        // device pixel ratio, was enough to blow past mobile Safari's per-tab
+        // image-memory budget. Safari responds by silently reloading the tab
+        // ("A problem occurred…"), which looks like a random error while
+        // opening/scrolling a booklet rather than an app crash.
+        const PAGE_WRAPS = {};         // page -> wrapper <div>, built once (cheap, no canvas yet)
+        const RENDER_RADIUS = 2;       // pages kept fully rendered around the current one
+        const KEEP_RADIUS = 4;         // pages further than this get their canvases freed
+        let SCROLL_DPR = 1;            // capped devicePixelRatio for scroll-view canvases
+
         function markInkDirty(page) {
             INK_DIRTY_PAGES.add(page);
             clearTimeout(_inkSaveTimer);
@@ -310,22 +323,27 @@
             setTimeout(() => { t.style.opacity = '0'; setTimeout(() => t.remove(), 300); }, 3000);
         }
         function currentScrollPage() {
-            const canvases = document.querySelectorAll('#pdf-container canvas[data-page]');
-            if (!canvases.length) return 0;
+            const wraps = document.querySelectorAll('#pdf-container .pdf-page[data-page]');
+            if (!wraps.length) return 0;
             const topBar = 64;
-            let best = canvases[0];
-            for (const c of canvases) {
-                if (c.getBoundingClientRect().top <= topBar) best = c; else break;
+            let best = wraps[0];
+            for (const w of wraps) {
+                if (w.getBoundingClientRect().top <= topBar) best = w; else break;
             }
             return parseInt(best.dataset.page, 10) || 0;
         }
         function hookScrollTracking() {
             if (SCROLL_HOOKED) return;
             SCROLL_HOOKED = true;
-            let t = null;
+            let tRender = null, tSave = null;
             window.addEventListener('scroll', () => {
-                clearTimeout(t);
-                t = setTimeout(() => {
+                clearTimeout(tRender);
+                tRender = setTimeout(() => {
+                    const p = currentScrollPage();
+                    if (p) ensureRenderWindow(p);
+                }, 150);
+                clearTimeout(tSave);
+                tSave = setTimeout(() => {
                     const p = currentScrollPage();
                     if (p) { CURRENT_PAGE = p; saveProgress(p); }
                 }, 900);
@@ -342,46 +360,43 @@
             // Capture whatever's currently drawn before tearing down — otherwise toggling to
             // Book view and back to Scroll would silently revert to the strokes loaded at
             // page-open time, discarding anything drawn in between.
+            if (INK_DIRTY_PAGES.size) saveInkNow();
             Object.keys(INK_CONTROLLERS).forEach(p => {
                 INK_BY_PAGE[p] = INK_CONTROLLERS[p].getStrokes();
                 INK_CONTROLLERS[p].destroy();
                 delete INK_CONTROLLERS[p];
             });
-            const width = Math.min(900, window.innerWidth - 24);
-            for (let n = 1; n <= pdf.numPages; n++) {
-                const page = await pdf.getPage(n);
-                const base = page.getViewport({ scale: 1 });
-                const scale = width / base.width;
-                const viewport = page.getViewport({ scale: scale * (window.devicePixelRatio || 1) });
+            Object.keys(PAGE_WRAPS).forEach(k => delete PAGE_WRAPS[k]);
 
+            // A 3x-DPR phone rendering a wide page at full resolution (main canvas +
+            // an equally large ink layer) is tens of MB per page — capping this is
+            // most of the memory win, on top of only rendering a page window.
+            SCROLL_DPR = Math.min(window.devicePixelRatio || 1, 2);
+
+            const width = Math.min(900, window.innerWidth - 24);
+            const page1 = await pdf.getPage(1);
+            const base1 = page1.getViewport({ scale: 1 });
+            const aspect = base1.height / base1.width;
+
+            // Build lightweight placeholders for every page up front (correct total
+            // scroll height + stable page numbering for resume/ink), but defer the
+            // actual canvas render until a page is near the viewport.
+            for (let n = 1; n <= pdf.numPages; n++) {
                 const wrap = document.createElement('div');
                 wrap.className = 'pdf-page';
-                wrap.style.width = (viewport.width / (window.devicePixelRatio || 1)) + 'px';
+                wrap.style.width = width + 'px';
+                wrap.style.height = Math.round(width * aspect) + 'px';
                 wrap.dataset.page = n;
-
-                const canvas = document.createElement('canvas');
-                canvas.className = 'pdf-render';
-                canvas.width = viewport.width; canvas.height = viewport.height;
-                canvas.dataset.page = n;
-                wrap.appendChild(canvas);
-
-                const inkCanvas = document.createElement('canvas');
-                inkCanvas.className = 'ink-layer';
-                inkCanvas.width = viewport.width; inkCanvas.height = viewport.height;
-                wrap.appendChild(inkCanvas);
-
+                wrap.dataset.rendered = '0';
                 container.appendChild(wrap);
-                await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
-
-                if (DRAW_MODE) inkCanvas.classList.add('draw-active');
-                const ink = createInk(inkCanvas, { tool: INK_TOOL, color: INK_COLOR, widthFrac: INK_WIDTH, enabled: DRAW_MODE });
-                ink.setStrokes(INK_BY_PAGE[n] || []);
-                ink.onDirty(() => markInkDirty(n));
-                INK_CONTROLLERS[n] = ink;
+                PAGE_WRAPS[n] = wrap;
             }
+
+            const startPage = Math.min(Math.max(CURRENT_PAGE || 1, 1), pdf.numPages);
+            await ensureRenderWindow(startPage);
             hookScrollTracking();
             if (CURRENT_PAGE > 1) {
-                const target = container.querySelector(`canvas[data-page="${CURRENT_PAGE}"]`);
+                const target = PAGE_WRAPS[CURRENT_PAGE];
                 if (target) {
                     requestAnimationFrame(() => {
                         target.scrollIntoView({ block: 'start' });
@@ -389,6 +404,75 @@
                     });
                 }
             }
+        }
+
+        async function renderPageInto(wrap, n) {
+            if (wrap.dataset.rendered !== '0') return;   // already rendered, or a render is in flight
+            wrap.dataset.rendered = 'pending';
+            const pdf = PDF_DOC; if (!pdf) return;
+            const page = await pdf.getPage(n);
+            if (VIEW_MODE !== 'scroll' || PAGE_WRAPS[n] !== wrap) return;   // torn down meanwhile
+
+            const base = page.getViewport({ scale: 1 });
+            const scale = parseInt(wrap.style.width, 10) / base.width;
+            const viewport = page.getViewport({ scale: scale * SCROLL_DPR });
+
+            wrap.innerHTML = '';
+            wrap.style.height = (viewport.height / SCROLL_DPR) + 'px';
+
+            const canvas = document.createElement('canvas');
+            canvas.className = 'pdf-render';
+            canvas.width = viewport.width; canvas.height = viewport.height;
+            canvas.dataset.page = n;
+            wrap.appendChild(canvas);
+
+            const inkCanvas = document.createElement('canvas');
+            inkCanvas.className = 'ink-layer';
+            // Ink only needs to look smooth, not retina-sharp — strokes are stored as
+            // normalized coordinates, so a lower-res ink layer costs no accuracy.
+            const inkScale = Math.min(SCROLL_DPR, 1.5) / SCROLL_DPR;
+            inkCanvas.width = Math.round(viewport.width * inkScale);
+            inkCanvas.height = Math.round(viewport.height * inkScale);
+            wrap.appendChild(inkCanvas);
+
+            await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+            if (VIEW_MODE !== 'scroll' || PAGE_WRAPS[n] !== wrap) return;
+
+            if (DRAW_MODE) inkCanvas.classList.add('draw-active');
+            const ink = createInk(inkCanvas, { tool: INK_TOOL, color: INK_COLOR, widthFrac: INK_WIDTH, enabled: DRAW_MODE });
+            ink.setStrokes(INK_BY_PAGE[n] || []);
+            ink.onDirty(() => markInkDirty(n));
+            INK_CONTROLLERS[n] = ink;
+            wrap.dataset.rendered = '1';
+        }
+
+        function freePage(wrap, n) {
+            if (!wrap || wrap.dataset.rendered !== '1') return;
+            if (INK_DIRTY_PAGES.size) saveInkNow();   // never drop ink that hasn't been persisted yet
+            if (INK_CONTROLLERS[n]) {
+                INK_BY_PAGE[n] = INK_CONTROLLERS[n].getStrokes();
+                INK_CONTROLLERS[n].destroy();
+                delete INK_CONTROLLERS[n];
+            }
+            wrap.innerHTML = '';
+            wrap.dataset.rendered = '0';
+        }
+
+        async function ensureRenderWindow(center) {
+            const pdf = PDF_DOC; if (!pdf) return;
+            const lo = Math.max(1, center - RENDER_RADIUS);
+            const hi = Math.min(pdf.numPages, center + RENDER_RADIUS);
+            const jobs = [];
+            for (let n = lo; n <= hi; n++) {
+                const wrap = PAGE_WRAPS[n];
+                if (wrap && wrap.dataset.rendered === '0') jobs.push(renderPageInto(wrap, n));
+            }
+            await Promise.all(jobs);
+            const keepLo = center - KEEP_RADIUS, keepHi = center + KEEP_RADIUS;
+            Object.keys(PAGE_WRAPS).forEach(k => {
+                const n = parseInt(k, 10);
+                if (n < keepLo || n > keepHi) freePage(PAGE_WRAPS[n], n);
+            });
         }
 
         let BOOK_ASPECT = null;
