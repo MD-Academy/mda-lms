@@ -156,7 +156,7 @@
 
             const [recRes, mRes, qRes, sRes] = await Promise.all([
                 db.from('recordings').select('id, title, professor, recorded_date, aws_url, is_visible, is_sample, kind, order_index').eq('room_id', roomId).eq('kind', 'lecture').order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true }),
-                db.from('materials').select('id, title, type, storage_path, external_url, category, is_visible, created_at, order_index').eq('room_id', roomId).order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true }),
+                db.from('materials').select('id, title, type, storage_path, external_url, category, is_visible, is_sample, created_at, order_index').eq('room_id', roomId).order('order_index', { ascending: true, nullsFirst: false }).order('created_at', { ascending: true }),
                 db.from('quizzes').select('id, title, is_visible, pass_threshold').eq('room_id', roomId),
                 db.from('app_settings').select('key, value').in('key', ['banner_presentations', 'banner_lectures', 'banner_quizzes'])
             ]);
@@ -244,14 +244,16 @@
                     else if (!materials.length) body = empty('No presentations yet.');
                     else body = materials.map(m => {
                         const sub = esc((m.type || 'file').toUpperCase()) + (m.category === 'note' ? ' · Note' : '');
+                        const previewLocked = isPreview && !m.is_sample;
                         const action = !m.is_visible
                             ? LOCK
-                            : (isPreview
+                            : (previewLocked
                                 ? PREVIEW_LOCK
                                 : (m.external_url
                                     ? `<button class="btn btn-primary js-extlink" data-mid="${esc(m.id)}" data-title="${esc(m.title)}">Open</button>`
                                     : `<button class="btn btn-primary js-read" data-mid="${esc(m.id)}" data-path="${esc(m.storage_path)}" data-title="${esc(m.title)}">Read</button>`));
-                        return itemRow({ locked: !m.is_visible || isPreview, icon: IC_FILE, title: esc(m.title), sub, action, mid: esc(m.id) });
+                        const title = esc(m.title) + ((isPreview && m.is_sample) ? SAMPLE_BADGE : '');
+                        return itemRow({ locked: !m.is_visible || previewLocked, icon: IC_FILE, title, sub, action, mid: esc(m.id) });
                     }).join('');
                 } else if (key === 'lectures') {
                     if (lecErr) body = secErr('video lectures');

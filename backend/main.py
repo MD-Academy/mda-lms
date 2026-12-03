@@ -1823,15 +1823,19 @@ def get_signed_url_student(body: SignedUrlRequest, authorization: str = Header(.
     today_iso = date.today().isoformat()
     allowed = False
 
-    mat = supabase.table("materials").select("room_id, is_visible").eq("storage_path", body.storage_path).limit(1).execute()
+    mat = supabase.table("materials").select("room_id, is_visible, is_sample").eq("storage_path", body.storage_path).limit(1).execute()
     if mat.data:
         m = mat.data[0]
         if m.get("is_visible"):
             enr = supabase.table("course_enrollments").select("course_id, expires_at, access_level").eq("student_id", user.id).execute()
             enrollments = enr.data or []
             # Preview-tier enrollments can see the course/subject structure (that's the
-            # whole point), but never count as real access to any file.
-            course_ids = [r["course_id"] for r in enrollments if (r.get("access_level") or "full") == "full"]
+            # whole point), but never count as real access to any file — UNLESS the
+            # admin marked this specific material a free sample, in which case a
+            # preview-tier enrollment counts too (same as a sample video, which never
+            # goes through this endpoint at all since it's played from a direct URL).
+            is_sample = bool(m.get("is_sample"))
+            course_ids = [r["course_id"] for r in enrollments if is_sample or (r.get("access_level") or "full") == "full"]
             enr_expiry_by_course = {r["course_id"]: r.get("expires_at") for r in enrollments}
             if course_ids:
                 cs = supabase.table("course_subjects").select("course_id").eq("room_id", m["room_id"]).in_("course_id", course_ids).execute()
