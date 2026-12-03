@@ -105,11 +105,23 @@ async function proceedAfterAuth() {
                 await db.auth.signOut(); setLoading(false); return;
             }
         }
-        window.location.href = 'dashboard.html';
+        window.location.href = await _landingPageFor(session.user.id);
     } catch (err) {
         showAlert('An unexpected error occurred. Please try again.');
         setLoading(false);
     }
+}
+
+// A student whose every enrollment is preview-tier shouldn't land on the
+// Dashboard (cross-course summaries) — straight to the one course she's
+// browsing instead. Same check layout.js uses to fade the rest of the nav.
+async function _landingPageFor(userId) {
+    try {
+        const { data } = await db.from('course_enrollments').select('access_level').eq('student_id', userId);
+        const rows = data || [];
+        if (rows.length && !rows.some(r => (r.access_level || 'full') === 'full')) return 'courses.html';
+    } catch (e) {}
+    return 'dashboard.html';
 }
 
 function promptMfa() {
@@ -149,6 +161,6 @@ if (new URLSearchParams(window.location.search).get('inactive')) {
     if (profile && profile.role === 'student' && profile.status === 'active') {
         const today = new Date(); today.setHours(0,0,0,0);
         const expired = profile.expiry_date && new Date(profile.expiry_date) < today;
-        if (!expired) window.location.href = 'dashboard.html';
+        if (!expired) window.location.href = await _landingPageFor(session.user.id);
     }
 })();

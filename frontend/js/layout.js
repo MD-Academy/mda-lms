@@ -108,6 +108,36 @@ function renderLayout(activeId, pageTitle, pageSub, profile) {
     _setupAvatarUpload();
     _initNotifications();
     _setupMobileMenu();
+    _applyPreviewNavLock();
+}
+
+// ── PREVIEW-ONLY NAV LOCK ──
+// A student whose every enrollment is preview-tier (browsing a course before
+// buying) should only be able to reach "My Courses" — not Booklets, Zoom
+// Classes, Messages, Exams, or anything else real. Doing this here (once,
+// self-contained) instead of in every page avoids re-deriving it on each of
+// the dozen pages that call renderLayout, and avoids missing one of them the
+// way booklets/recordings/meeting links were missed when the course/subject
+// pages were locked individually. Runs after the nav is already painted so a
+// normal full-access student's page load is never delayed by this check.
+async function _applyPreviewNavLock() {
+    try {
+        const { data: { session } } = await db.auth.getSession();
+        if (!session) return;
+        const { data, error } = await db.from('course_enrollments').select('access_level').eq('student_id', session.user.id);
+        if (error) return;   // migration not run yet — fail open, not locked-looking-broken
+        const rows = data || [];
+        if (!rows.length) return;                                       // no enrollments at all — nothing to gate
+        if (rows.some(r => (r.access_level || 'full') === 'full')) return;  // a real student somewhere — full nav
+        document.querySelectorAll('.nav-menu .nav-item').forEach(a => {
+            if (a.getAttribute('href') === 'courses.html') return;   // the one thing she's here to browse
+            a.removeAttribute('href');
+            a.style.opacity = '0.4';
+            a.style.cursor = 'not-allowed';
+            a.style.pointerEvents = 'none';
+            a.title = 'Unlocks after enrollment';
+        });
+    } catch (e) { console.warn('[layout] preview nav lock check failed:', e); }
 }
 
 // ── MOBILE MENU (sidebar is off-screen under 900px with no other way to open it) ──

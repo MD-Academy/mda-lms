@@ -1852,7 +1852,11 @@ def get_signed_url_student(body: SignedUrlRequest, authorization: str = Header(.
     else:
         bk = supabase.table("booklets").select("is_visible").eq("storage_path", body.storage_path).limit(1).execute()
         if bk.data and bk.data[0].get("is_visible"):
-            allowed = True  # booklets are available to all active students
+            # Booklets aren't tied to one course, so they're open to every real
+            # (full-access) student — but a student whose every enrollment is
+            # preview-tier isn't a real student yet and shouldn't get this either.
+            enr = supabase.table("course_enrollments").select("access_level").eq("student_id", user.id).execute().data or []
+            allowed = any((r.get("access_level") or "full") == "full" for r in enr)
         else:
             exm = supabase.table("exams").select("id, is_visible").eq("storage_path", body.storage_path).limit(1).execute()
             if exm.data and exm.data[0].get("is_visible"):

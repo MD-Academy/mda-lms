@@ -116,6 +116,17 @@
             STUDENT_UID = auth.session.user.id;
             WM_LABEL = (auth.profile.full_name || 'Student') + ' · ' + (auth.session.user.email || '');
             renderLayout('recordings', 'Zoom Classes', 'Live class links and recordings for your courses', auth.profile);
+
+            // A student whose every enrollment is preview-tier isn't a real student
+            // yet — don't show real Zoom recordings/join links at all.
+            const { data: enrRows } = await db.from('course_enrollments').select('access_level').eq('student_id', STUDENT_UID);
+            const enrRowsList = enrRows || [];
+            if (enrRowsList.length && !enrRowsList.some(r => (r.access_level || 'full') === 'full')) {
+                document.getElementById('page-content').innerHTML =
+                    `<div class="empty-state"><h3>Unlocks after enrollment</h3><p>Zoom classes and recordings become available once you're enrolled in a course.</p></div>`;
+                return;
+            }
+
             document.getElementById('page-content').innerHTML = `
                 <div class="section" id="live-section" style="display:none;margin-bottom:26px;">
                     <div class="section-title">🔴 Live Class Links</div>

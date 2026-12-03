@@ -26,6 +26,18 @@
             const auth = await requireStudent();
             if (!auth) return;
             renderLayout('booklets', 'Digital Booklets', 'Exam-simulation booklets', auth.profile);
+
+            // Booklets aren't tied to one course, so they're open to every real
+            // student — but not to someone whose every enrollment is preview-tier
+            // (browsing a course before buying, not a real student yet).
+            const { data: enrRows } = await db.from('course_enrollments').select('access_level').eq('student_id', auth.session.user.id);
+            const rows = enrRows || [];
+            if (rows.length && !rows.some(r => (r.access_level || 'full') === 'full')) {
+                document.getElementById('page-content').innerHTML =
+                    `<div class="empty-state"><h3>Unlocks after enrollment</h3><p>Booklets become available once you're enrolled in a course.</p></div>`;
+                return;
+            }
+
             document.getElementById('page-content').innerHTML = `
                 <a class="btn btn-primary" href="notebook.html?title=${encodeURIComponent('Booklets Notebook')}" style="margin-bottom:16px;display:inline-block;">📓 Booklets Notebook</a>
                 <div id="box"><div class="loader">Loading booklets…</div></div>`;
