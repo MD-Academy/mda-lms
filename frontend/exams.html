@@ -18,6 +18,7 @@
     <script src="js/layout.js?v=1"></script>
     <script>
         function esc(s){ return s ? String(s).replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])) : ''; }
+        const PREVIEW_LOCK = '<span class="lock-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg> Unlocks after enrollment</span>';
 
         (async () => {
             const auth = await requireStudent();
@@ -25,10 +26,23 @@
             renderLayout('exams', 'Exams & Quizzes', 'Practice exams assigned to your courses', auth.profile);
             document.getElementById('page-content').innerHTML = `<div id="box"><div class="loader">Loading exams…</div></div>`;
 
-            const [exRes, atRes] = await Promise.all([
+            const [exRes, atRes, enrRes] = await Promise.all([
                 db.from('exams').select('id, title, description, type, pass_threshold, storage_path, max_attempts, is_visible').order('created_at', { ascending: false }),
-                db.from('exam_attempts').select('exam_id, score, passed, attempts')
+                db.from('exam_attempts').select('exam_id, score, passed, attempts'),
+                db.from('course_enrollments').select('course_id, access_level').eq('student_id', auth.session.user.id)
             ]);
+            // A course she's only previewing never counts as "full access" — an exam
+            // backed ONLY by preview-tier course(s) stays locked here, same as the
+            // backend's own check (_verify_exam_access excludes preview enrollments).
+            const fullAccessCourseIds = new Set((enrRes.data || []).filter(r => (r.access_level || 'full') === 'full').map(r => r.course_id));
+            const previewOnlyCourseIds = new Set((enrRes.data || []).filter(r => r.access_level === 'preview').map(r => r.course_id));
+            let examPreviewOnly = new Set();
+            if (previewOnlyCourseIds.size && exRes.data && exRes.data.length) {
+                const { data: ecRows } = await db.from('exam_courses').select('exam_id, course_id').in('exam_id', exRes.data.map(e => e.id));
+                const byExam = {};
+                (ecRows || []).forEach(r => { (byExam[r.exam_id] ||= []).push(r.course_id); });
+                examPreviewOnly = new Set(Object.keys(byExam).filter(eid => byExam[eid].every(cid => !fullAccessCourseIds.has(cid))));
+            }
 
             const box = document.getElementById('box');
             if (exRes.error) {
@@ -66,8 +80,11 @@
                 const used = a ? (a.attempts ?? 1) : 0;
                 const max = e.max_attempts || 0;
                 const noneLeft = max && used >= max;
+                const previewLocked = examPreviewOnly.has(e.id);
                 let action;
-                if (e.type === 'manual') {
+                if (previewLocked) {
+                    action = PREVIEW_LOCK;
+                } else if (e.type === 'manual') {
                     action = noneLeft
                         ? `<button class="btn btn-ghost" disabled style="opacity:.5;cursor:not-allowed;">Max attempts used</button>`
                         : `<button class="btn btn-primary" onclick="location.href='take-exam.html?id=${encodeURIComponent(e.id)}'">${a ? 'Retake' : 'Start'}</button>`;
@@ -78,7 +95,7 @@
                     ? (max ? ` · ${noneLeft ? 'no attempts left' : (max - used) + ' of ' + max + ' attempt' + (max === 1 ? '' : 's') + ' left'}` : ' · unlimited tries')
                     : '';
                 return `
-                    <div class="item-row">
+                    <div class="item-row ${previewLocked ? 'locked' : ''}">
                         <div class="ir-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg></div>
                         <div class="ir-body">
                             <div class="ir-title">${esc(e.title)}</div>
