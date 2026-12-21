@@ -2065,7 +2065,7 @@ def student_exam_questions(body: ExamQReq, authorization: str = Header(...)):
     if max_a and used >= max_a:
         raise HTTPException(status_code=403, detail=f"You've used all {max_a} attempt(s) for this exam.")
     qs = _fetch_all("exam_questions", "id, question_text, options_json, order_index, images",
-                     lambda q: q.eq("exam_id", body.exam_id).order("order_index"))
+                     lambda q: q.eq("exam_id", body.exam_id).order("order_index").order("id"))
     return {
         "exam": {"id": e["id"], "title": e["title"], "description": e.get("description"),
                  "pass_threshold": e["pass_threshold"], "time_limit_minutes": e.get("time_limit_minutes"),
@@ -2090,7 +2090,7 @@ def student_exam_review(body: ExamReviewReq, authorization: str = Header(...)):
     if e.get("type") != "manual":
         raise HTTPException(status_code=400, detail="This exam has no answers to review.")
     qs = _fetch_all("exam_questions", "id, question_text, options_json, correct_answer_index, order_index, explanation, images",
-                     lambda q: q.eq("exam_id", body.exam_id).order("order_index"))
+                     lambda q: q.eq("exam_id", body.exam_id).order("order_index").order("id"))
     attempts = supabase.table("exam_attempts").select("score, passed, answers_json, completed_at") \
         .eq("exam_id", body.exam_id).eq("student_id", user.id).limit(1).execute().data
     attempt = attempts[0] if attempts else None
@@ -2123,7 +2123,7 @@ def student_exam_submit(body: ExamSubmitReq, authorization: str = Header(...)):
     user = _require_active_student(authorization)
     e = _verify_exam_access(user.id, body.exam_id)
     qs = _fetch_all("exam_questions", "id, correct_answer_index, order_index",
-                     lambda q: q.eq("exam_id", body.exam_id).order("order_index"))
+                     lambda q: q.eq("exam_id", body.exam_id).order("order_index").order("id"))
     if not qs:
         raise HTTPException(status_code=400, detail="This exam has no questions yet.")
 
@@ -2232,7 +2232,7 @@ def student_quiz_questions(body: QuizQReq, authorization: str = Header(...)):
     user = _require_active_student(authorization)
     q = _verify_quiz_access(user.id, body.quiz_id)
     qs = _fetch_all("quiz_questions", "id, question_text, options_json, order_index, images",
-                     lambda qq: qq.eq("quiz_id", body.quiz_id).order("order_index"))
+                     lambda qq: qq.eq("quiz_id", body.quiz_id).order("order_index").order("id"))
     return {
         "quiz": {"id": q["id"], "title": q.get("title"), "time_limit_minutes": q.get("time_limit_minutes"),
                  "cooldown_minutes": q.get("cooldown_minutes"), "required_question_count": q.get("required_question_count") or 10,
@@ -2253,7 +2253,7 @@ def student_quiz_submit(body: QuizSubmitReq, authorization: str = Header(...)):
         raise HTTPException(status_code=403, detail=f"Please wait {remaining // 60}m {remaining % 60}s before retaking this quiz.")
 
     qs = _fetch_all("quiz_questions", "id, correct_answer_index, order_index",
-                     lambda qq: qq.eq("quiz_id", body.quiz_id).order("order_index"))
+                     lambda qq: qq.eq("quiz_id", body.quiz_id).order("order_index").order("id"))
     if not qs:
         raise HTTPException(status_code=400, detail="This quiz has no questions yet.")
 
@@ -2295,7 +2295,7 @@ def student_quiz_review(body: QuizReviewReq, authorization: str = Header(...)):
     user = _require_active_student(authorization)
     q = _verify_quiz_access(user.id, body.quiz_id)
     qs = _fetch_all("quiz_questions", "id, question_text, options_json, correct_answer_index, order_index, explanation, images",
-                     lambda qq: qq.eq("quiz_id", body.quiz_id).order("order_index"))
+                     lambda qq: qq.eq("quiz_id", body.quiz_id).order("order_index").order("id"))
     attempts = supabase.table("quiz_attempts").select("score, passed, answers_json, completed_at") \
         .eq("quiz_id", body.quiz_id).eq("student_id", user.id) \
         .order("completed_at", desc=True).limit(1).execute().data
