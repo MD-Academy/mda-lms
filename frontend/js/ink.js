@@ -3,11 +3,12 @@
 // JSON (normalized 0-1 coordinates, so they replay correctly at any zoom/
 // screen size later) and rendering is a small hand-rolled canvas routine.
 //
-// Only pointerType === 'pen' (Apple Pencil) ever draws or erases. Touch/mouse
-// pointerdown is ignored entirely so a finger can keep scrolling the page
-// normally — the caller still needs `touch-action: pan-y` (scrollable pages)
-// or `touch-action: none` (single-page views) on the canvas's CSS for the
-// browser's own gesture recognizer to agree.
+// pointerType 'pen' (Apple Pencil) and 'mouse' (a laptop/desktop teacher with
+// no stylus) both draw or erase. Only 'touch' (a finger) is ignored, so a
+// finger can keep scrolling the page normally on tablets/phones — the caller
+// still needs `touch-action: pan-y` (scrollable pages) or `touch-action: none`
+// (single-page views) on the canvas's CSS for the browser's own gesture
+// recognizer to agree.
 
 function createInk(canvas, opts) {
     opts = opts || {};
@@ -86,7 +87,7 @@ function createInk(canvas, opts) {
     }
 
     function onPointerDown(e) {
-        if (!enabled || e.pointerType !== 'pen') return;
+        if (!enabled || e.pointerType === 'touch') return;
         e.preventDefault();
         activePointerId = e.pointerId;
         try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
