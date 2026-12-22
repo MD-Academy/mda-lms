@@ -8,6 +8,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <link rel="stylesheet" href="css/student.css?v=4">
+    <!-- Scrolling up/down to review answers shouldn't ever be able to trigger the
+         browser's native pull-to-refresh/rubber-band reload while mid-exam. -->
+    <style>html, body { overscroll-behavior-y: contain; }</style>
 </head>
 <body>
     <div class="layout" id="app-layout"></div>
@@ -19,7 +22,25 @@
     <script>
         function esc(s){ return s ? String(s).replace(/[&<>"']/g, m=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[m])) : ''; }
 
-        let EXAM = null, QUESTIONS = [], answers = {}, timer = null, submitting = false;
+        let EXAM = null, QUESTIONS = [], answers = {}, timer = null, submitting = false, DRAFT_KEY = null;
+
+        // Answers are saved to this browser as the student picks them, and restored
+        // if the page is reloaded before submitting — belt-and-braces against an
+        // accidental pull-to-refresh, a stray Cmd/Ctrl+R, or the OS reclaiming a
+        // backgrounded tab's memory mid-exam, any of which used to wipe every answer.
+        function saveDraft() {
+            if (!DRAFT_KEY) return;
+            try { localStorage.setItem(DRAFT_KEY, JSON.stringify(answers)); } catch (e) {}
+        }
+        function clearDraft() {
+            if (!DRAFT_KEY) return;
+            try { localStorage.removeItem(DRAFT_KEY); } catch (e) {}
+        }
+        window.addEventListener('beforeunload', (e) => {
+            if (submitting || !QUESTIONS.length || !Object.keys(answers).length) return;
+            e.preventDefault();
+            e.returnValue = '';
+        });
 
         (async () => {
             const auth = await requireStudent();
@@ -43,6 +64,11 @@
                 content.innerHTML = `<div class="empty-state"><h3>${esc(EXAM.title)}</h3><p>This exam has no questions yet.</p><a class="btn btn-ghost" href="exams.html" style="margin-top:12px;">Back to Exams</a></div>`;
                 return;
             }
+            DRAFT_KEY = `mda_exam_draft_${auth.session.user.id}_${examId}`;
+            try {
+                const saved = JSON.parse(localStorage.getItem(DRAFT_KEY) || 'null');
+                if (saved && typeof saved === 'object') answers = saved;
+            } catch (e) {}
             renderExam();
         })();
 
@@ -61,10 +87,12 @@
                         <div class="q-num">Question ${i+1} of ${QUESTIONS.length}</div>
                         <div class="q-text">${esc(q.question_text)}</div>
                         ${imgs.map(u => `<img src="${esc(u)}" alt="" style="max-width:100%;border-radius:8px;margin:10px 0;display:block;">`).join('')}
-                        ${opts.map((o, oi) => `
-                            <label class="opt" onclick="pick('${q.id}', ${oi}, this)">
-                                <input type="radio" name="q-${q.id}" value="${oi}"> <span>${esc(o)}</span>
-                            </label>`).join('')}
+                        ${opts.map((o, oi) => {
+                            const checked = answers[q.id] === oi;
+                            return `<label class="opt${checked ? ' sel' : ''}" onclick="pick('${q.id}', ${oi}, this)">
+                                <input type="radio" name="q-${q.id}" value="${oi}" ${checked ? 'checked' : ''}> <span>${esc(o)}</span>
+                            </label>`;
+                        }).join('')}
                     </div>`;
                 }).join('')}</div>
                 <div style="display:flex;gap:12px;align-items:center;margin-top:8px;">
@@ -77,6 +105,7 @@
 
         function pick(qid, oi, el) {
             answers[qid] = oi;
+            saveDraft();
             const card = document.getElementById('q-' + qid);
             card.querySelectorAll('.opt').forEach(o => o.classList.remove('sel'));
             el.classList.add('sel');
@@ -107,6 +136,7 @@
             if (btn) { btn.disabled = true; btn.textContent = 'Submitting…'; }
             try {
                 const res = await apiRequest('POST', '/student/exam-submit', { exam_id: EXAM.id, answers });
+                clearDraft();
                 showResult(res);
             } catch (err) {
                 submitting = false;
