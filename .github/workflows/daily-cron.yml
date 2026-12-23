@@ -4,10 +4,6 @@ name: Daily reminders & warnings
 # AND low-attendance / low-grade warnings (with the permanent audit record).
 # Nobody has to run anything by hand. Runs even if the Render service was asleep
 # (the request wakes it). Also runnable on demand from the Actions tab.
-#
-# Also retries any recording's subtitle generation that got stuck mid-job
-# (e.g. a Render restart dropped the background task) — a safety net for the
-# Supabase Database Webhook that normally triggers subtitles directly.
 
 on:
   schedule:
@@ -23,14 +19,6 @@ jobs:
           echo "Calling daily-emails…"
           curl -fsS --max-time 300 -X POST \
             https://mda-lms-backend.onrender.com/cron/daily-emails \
-            -H "x-cron-key: ${{ secrets.CRON_SECRET }}"
-          echo ""
-          echo "Done."
-      - name: Retry stuck subtitle jobs
-        run: |
-          echo "Calling retry-subtitles…"
-          curl -fsS --max-time 60 -X POST \
-            https://mda-lms-backend.onrender.com/cron/retry-subtitles \
             -H "x-cron-key: ${{ secrets.CRON_SECRET }}"
           echo ""
           echo "Done."
