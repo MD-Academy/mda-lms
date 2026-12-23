@@ -4,11 +4,11 @@ import logging
 import secrets
 import string
 from typing import Optional, List
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta, timezone
 
 logger = logging.getLogger("mda")
 
-from fastapi import FastAPI, HTTPException, Header, Depends, Request
+from fastapi import FastAPI, HTTPException, Header, Depends, Request, BackgroundTasks
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -16,6 +16,7 @@ from supabase import create_client, Client
 from dotenv import load_dotenv
 
 import emails
+import subtitles
 
 load_dotenv()
 
@@ -27,6 +28,7 @@ ALLOWED_ORIGINS = os.environ.get(
 ).split(",")
 
 CRON_SECRET = os.environ.get("CRON_SECRET")
+SUBTITLES_WEBHOOK_SECRET = os.environ.get("SUBTITLES_WEBHOOK_SECRET")
 
 if not SUPABASE_URL or not SUPABASE_SERVICE_KEY:
     raise RuntimeError("SUPABASE_URL and SUPABASE_SERVICE_KEY must be set.")
@@ -1399,6 +1401,53 @@ def cron_daily_emails(request: Request):
     return result
 
 
+# ── SUBTITLES (auto EN/HE/FR captions for every recording) ───
+
+@app.post("/webhooks/recording-subtitles")
+async def webhook_recording_subtitles(request: Request, background_tasks: BackgroundTasks):
+    """Fired by a Supabase Database Webhook on recordings INSERT/UPDATE (see
+    migrations/recording_subtitles.sql) — this is the ONLY trigger for subtitle
+    generation, so it covers a recording created from either admin page, or even
+    a row inserted straight into Supabase, with nothing for admin to click."""
+    provided = request.headers.get("x-webhook-key") or request.query_params.get("key")
+    if not SUBTITLES_WEBHOOK_SECRET or provided != SUBTITLES_WEBHOOK_SECRET:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    payload = await request.json()
+    record = payload.get("record") or {}
+    old_record = payload.get("old_record") or {}
+    recording_id, aws_url = record.get("id"), record.get("aws_url")
+    if not recording_id or not aws_url:
+        return {"queued": False}
+    if payload.get("type") == "UPDATE" and old_record.get("aws_url") == aws_url:
+        return {"queued": False}   # only the video itself changing is worth regenerating for
+
+    background_tasks.add_task(subtitles.generate_subtitles_for_recording, supabase, recording_id, aws_url)
+    return {"queued": True}
+
+
+@app.post("/cron/retry-subtitles")
+def cron_retry_subtitles(request: Request, background_tasks: BackgroundTasks):
+    """Safety net for the webhook above: re-triggers any recording_subtitles
+    row still stuck in 'processing' after 30+ minutes, most likely because a
+    server restart dropped the background task mid-job. Protected by CRON_SECRET."""
+    provided = request.headers.get("x-cron-key") or request.query_params.get("key")
+    if not CRON_SECRET or provided != CRON_SECRET:
+        raise HTTPException(status_code=401, detail="Unauthorized")
+
+    cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat()
+    stuck = (supabase.table("recording_subtitles").select("recording_id, source_aws_url")
+             .eq("status", "processing").lt("updated_at", cutoff).execute().data or [])
+    retried = set()
+    for row in stuck:
+        rid = row["recording_id"]
+        if rid in retried or not row.get("source_aws_url"):
+            continue
+        retried.add(rid)
+        background_tasks.add_task(subtitles.generate_subtitles_for_recording, supabase, rid, row["source_aws_url"], True)
+    return {"retried": len(retried)}
+
+
 # ── ADMIN / SUPERADMIN MANAGEMENT (superadmin only) ──────────
 
 @app.post("/admin/create-admin")
@@ -1790,6 +1839,17 @@ def import_exam_pdf(body: ImportPdfRequest, _=Depends(get_admin_user)):
         cleaned.append({"question": text, "options": opts, "correct_index": ci})
 
     return {"success": True, "questions": cleaned, "count": len(cleaned)}
+
+
+@app.post("/admin/recordings/{recording_id}/regenerate-subtitles")
+def regenerate_subtitles(recording_id: str, background_tasks: BackgroundTasks, _=Depends(get_admin_user)):
+    """Manual retry button for a recording whose subtitles failed or are stuck."""
+    rec = supabase.table("recordings").select("aws_url").eq("id", recording_id).maybe_single().execute()
+    aws_url = (rec.data or {}).get("aws_url") if rec and rec.data else None
+    if not aws_url:
+        raise HTTPException(status_code=404, detail="Recording not found.")
+    background_tasks.add_task(subtitles.generate_subtitles_for_recording, supabase, recording_id, aws_url, True)
+    return {"queued": True}
 
 
 @app.post("/materials/signed-url/student")

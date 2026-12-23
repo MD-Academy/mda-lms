@@ -455,8 +455,19 @@ body { font-family: 'Inter', sans-serif; background: var(--bg); color: var(--tex
 .vid-box { width: 100%; max-width: 960px; }
 .vid-box .vid-head { display: flex; justify-content: space-between; align-items: center; color: #fff; margin-bottom: 10px; }
 .vid-box .vid-head h3 { font-size: 16px; font-weight: 700; }
+.vid-head-actions { display: flex; align-items: center; gap: 10px; }
 .vid-box .vid-close { background: rgba(255,255,255,0.15); border: none; color: #fff; width: 34px; height: 34px; border-radius: 50%; font-size: 20px; cursor: pointer; }
 .vid-box video { width: 100%; border-radius: 12px; background: #000; max-height: 75vh; }
+
+/* Subtitle (CC) picker, next to the close button on the video modal */
+.cc-control { position: relative; display: inline-flex; }
+.cc-btn { background: rgba(255,255,255,0.15); border: none; color: #fff; height: 34px; padding: 0 12px; border-radius: 17px; font-size: 12px; font-weight: 800; letter-spacing: .3px; cursor: pointer; }
+.cc-btn.on { background: var(--blue-500); }
+.cc-menu { display: none; position: absolute; top: 40px; right: 0; background: var(--card); border-radius: 10px; box-shadow: 0 10px 30px rgba(10,18,40,.35); padding: 6px; min-width: 130px; z-index: 10; }
+.cc-menu.open { display: block; }
+.cc-menu button { display: block; width: 100%; text-align: left; background: none; border: none; color: var(--navy-800); font-size: 13px; padding: 8px 10px; border-radius: 6px; cursor: pointer; }
+.cc-menu button:hover { background: var(--bg); }
+.cc-menu button.active { color: var(--blue-500); font-weight: 700; }
 /* Anti-leak: personalised drifting watermark + pause/blur when the window loses focus */
 .vid-box { position: relative; }
 .vid-wm { position: absolute; pointer-events: none; z-index: 6; color: rgba(255,255,255,.5); font-size: 13px; font-weight: 700; letter-spacing: .3px; text-shadow: 0 1px 4px rgba(0,0,0,.85); white-space: nowrap; }

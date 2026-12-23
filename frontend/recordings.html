@@ -36,7 +36,18 @@
         <div class="vid-box">
             <div class="vid-head">
                 <h3 id="vid-title">Recording</h3>
-                <button class="vid-close" onclick="closeVideo()" title="Close (Esc)">&times;</button>
+                <div class="vid-head-actions">
+                    <div class="cc-control" id="cc-control" style="display:none;">
+                        <button class="cc-btn" id="cc-btn" onclick="toggleCcMenu()" title="Subtitles">CC</button>
+                        <div class="cc-menu" id="cc-menu">
+                            <button data-lang="" onclick="setSubtitleLang('')">Off</button>
+                            <button data-lang="en" onclick="setSubtitleLang('en')">English</button>
+                            <button data-lang="he" onclick="setSubtitleLang('he')">עברית</button>
+                            <button data-lang="fr" onclick="setSubtitleLang('fr')">Français</button>
+                        </div>
+                    </div>
+                    <button class="vid-close" onclick="closeVideo()" title="Close (Esc)">&times;</button>
+                </div>
             </div>
             <video id="vid-player" controls controlsList="nodownload" disablePictureInPicture oncontextmenu="return false;"></video>
         </div>
@@ -53,10 +64,65 @@
 
         let STUDENT_UID = null, playedRec = null, RATE = null, WM_LABEL = '';
 
-        function openVideo(url, title){ document.getElementById('vid-title').textContent = title||'Recording'; const p=document.getElementById('vid-player'); p.src=url; document.getElementById('vid-overlay').classList.add('open'); p.play().catch(()=>{}); startVideoWatermark(WM_LABEL); }
+        // ── SUBTITLES (auto-generated EN/HE/FR captions) ──
+        const SUB_LANG_KEY = 'mda_subtitle_lang';
+        const SUB_LABELS = { en: 'English', he: 'עברית', fr: 'Français' };
+        let subtitleTrackUrls = [];
+
+        function clearSubtitleTracks() {
+            const p = document.getElementById('vid-player');
+            p.querySelectorAll('track').forEach(t => t.remove());
+            subtitleTrackUrls.forEach(u => { try { URL.revokeObjectURL(u); } catch (e) {} });
+            subtitleTrackUrls = [];
+            document.getElementById('cc-control').style.display = 'none';
+            document.getElementById('cc-menu').classList.remove('open');
+        }
+
+        // Only offered once subtitles exist for this recording (older/not-yet-processed
+        // videos just show no CC button at all — never a dead control).
+        async function loadSubtitles(recordingId) {
+            if (!recordingId) return;
+            const { data, error } = await db.from('recording_subtitles').select('language, vtt_content').eq('recording_id', recordingId).eq('status', 'ready');
+            if (error || !data || !data.length) return;
+            const p = document.getElementById('vid-player');
+            let preferred = '';
+            try { preferred = localStorage.getItem(SUB_LANG_KEY) || ''; } catch (e) {}
+            data.forEach(row => {
+                if (!row.vtt_content) return;
+                const blobUrl = URL.createObjectURL(new Blob([row.vtt_content], { type: 'text/vtt' }));
+                subtitleTrackUrls.push(blobUrl);
+                const track = document.createElement('track');
+                track.kind = 'subtitles';
+                track.srclang = row.language;
+                track.label = SUB_LABELS[row.language] || row.language;
+                track.src = blobUrl;
+                p.appendChild(track);
+            });
+            document.getElementById('cc-control').style.display = 'inline-flex';
+            setSubtitleLang(preferred && data.some(d => d.language === preferred) ? preferred : '');
+        }
+
+        // Off by default every time — a student who turned captions on keeps that
+        // choice (remembered per-browser) for next time, but someone who's never
+        // touched it isn't surprised by captions appearing on their own.
+        function setSubtitleLang(lang) {
+            const p = document.getElementById('vid-player');
+            Array.from(p.textTracks).forEach(t => { t.mode = (t.language === lang) ? 'showing' : 'disabled'; });
+            try { localStorage.setItem(SUB_LANG_KEY, lang); } catch (e) {}
+            document.querySelectorAll('#cc-menu button').forEach(b => b.classList.toggle('active', b.dataset.lang === lang));
+            document.getElementById('cc-btn').classList.toggle('on', !!lang);
+            document.getElementById('cc-menu').classList.remove('open');
+        }
+        function toggleCcMenu() { document.getElementById('cc-menu').classList.toggle('open'); }
+        document.addEventListener('click', e => {
+            if (!e.target.closest('.cc-control')) document.getElementById('cc-menu')?.classList.remove('open');
+        });
+
+        function openVideo(url, title, recordingId){ document.getElementById('vid-title').textContent = title||'Recording'; const p=document.getElementById('vid-player'); p.src=url; document.getElementById('vid-overlay').classList.add('open'); p.play().catch(()=>{}); startVideoWatermark(WM_LABEL); loadSubtitles(recordingId); }
         function closeVideo(){
             stopVideoWatermark();
             const p=document.getElementById('vid-player'); p.pause(); p.removeAttribute('src'); p.load();
+            clearSubtitleTracks();
             document.getElementById('vid-overlay').classList.remove('open');
             if (playedRec) { const r = playedRec; playedRec = null; promptRate(r); }   // "rate at the end of the lesson"
         }
@@ -188,7 +254,7 @@
             });
             loadLiveLinks();
 
-            box.addEventListener('click', e => { const b = e.target.closest('.js-play'); if (b) { playedRec = { id: b.dataset.id, title: b.dataset.title }; openVideo(b.dataset.url, b.dataset.title); } });
+            box.addEventListener('click', e => { const b = e.target.closest('.js-play'); if (b) { playedRec = { id: b.dataset.id, title: b.dataset.title }; openVideo(b.dataset.url, b.dataset.title, b.dataset.id); } });
             document.getElementById('search-input').addEventListener('input', () => {
                 clearTimeout(timer);
                 timer = setTimeout(() => { searchQuery = document.getElementById('search-input').value.trim(); currentPage = 1; load(); }, 300);
